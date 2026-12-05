@@ -547,14 +547,76 @@ def trade_points(df: pd.DataFrame, support: float, resistance: float) -> tuple[l
     return buys, risks
 
 
+def risk_levels(df: pd.DataFrame) -> dict | None:
+    """止盈／移動停利／停損價位（需要 High、Low、Close 與至少 60 根日 K）。
+    - 第一止盈：近 20 日最高價與布林上軌（MA20 + 2σ）中，現價上方較近的壓力；已突破兩者時改用 現價 + 1 ATR
+    - 第二止盈：max(近 60 日最高價, 近 20 日壓力 + 1.5 ATR)，且至少高於第一止盈
+    - 移動停利：MA5（短線）、MA20（波段）；停損防守：近 20 日支撐 × 0.97"""
+    if df is None or df.empty or not {"High", "Low", "Close"} <= set(df.columns):
+        return None
+    d = df.dropna(subset=["Close", "High", "Low"])
+    if len(d) < 60:
+        return None
+    c, h, lo = d["Close"].astype(float), d["High"].astype(float), d["Low"].astype(float)
+    close = float(c.iloc[-1])
+    ma5, ma20 = float(c.rolling(5).mean().iloc[-1]), float(c.rolling(20).mean().iloc[-1])
+    bb_up = ma20 + 2 * float(c.rolling(20).std().iloc[-1])
+    prev = c.shift(1)
+    tr = pd.concat([h - lo, (h - prev).abs(), (lo - prev).abs()], axis=1).max(axis=1)
+    atr = float(tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean().iloc[-1])
+    high20, high60 = float(h.iloc[-20:].max()), float(h.iloc[-60:].max())
+    support = float(lo.iloc[-20:].min())
+
+    above = [(v, n) for v, n in ((high20, "近 20 日最高價"), (bb_up, "布林通道上軌")) if v > close * 1.005]
+    if above:
+        t1, t1_basis = min(above)
+    else:
+        t1, t1_basis = close + atr, "已突破近 20 日高點與布林上軌，改以現價＋1 倍 ATR"
+    t2, t2_basis = max((high60, "近 60 日最高價"), (high20 + 1.5 * atr, "近 20 日壓力＋1.5 倍 ATR"))
+    if t2 <= t1 * 1.005:
+        t2, t2_basis = t1 + 1.5 * atr, "第一止盈＋1.5 倍 ATR"
+    stop = support * 0.97
+    return {
+        "close": close, "t1": t1, "t1_basis": t1_basis, "t2": t2, "t2_basis": t2_basis,
+        "ma5": ma5, "ma20": ma20, "bb_up": bb_up, "atr": atr, "high20": high20, "high60": high60,
+        "support": support, "stop": stop,
+        "rr": (t1 - close) / (close - stop) if close > stop else None,
+    }
+
+
+def levels_lines(lv: dict) -> list[str]:
+    """給 AI 的止盈／停損參考價位。"""
+    c = lv["close"]
+
+    def d(v):
+        return f"{v:,.2f}（距現價 {(v / c - 1) * 100:+.1f}%）"
+
+    return [
+        f"- 🎯 第一止盈目標（短線壓力區）：{d(lv['t1'])}；依據：{lv['t1_basis']}"
+        f"（近 20 日最高 {lv['high20']:,.2f}、布林上軌 {lv['bb_up']:,.2f}）",
+        f"- 🚀 第二止盈目標（波段延伸區）：{d(lv['t2'])}；依據：{lv['t2_basis']}（ATR14 = {lv['atr']:,.2f}）",
+        f"- 🛡️ 移動停利防守：MA5 {d(lv['ma5'])}（短線）、MA20 {d(lv['ma20'])}（波段）",
+        f"- 🛑 停損防守價：{d(lv['stop'])}（近 20 日支撐 {lv['support']:,.2f} 下方 3%）",
+        f"- 賺賠比（第一止盈空間 ÷ 停損距離）：{format(lv['rr'], '.2f') + ' : 1（賺 : 賠）' if lv['rr'] is not None else '現價已低於停損價，無法計算'}",
+    ]
+
+
+def exit_net(symbol: str, shares: int, avg_cost: float, price: float) -> dict:
+    """若在 price 全數賣出：扣除賣出手續費與證交稅後的淨損益（券商 APP 算法）。"""
+    c = calc_position(symbol, shares, avg_cost, price)
+    return {"net": c["net"], "net_pct": c["net_pct"]}
+
+
 # =====================================================================
 # AI 分析
 # =====================================================================
 def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
                  score, label, factors, events, news, fund, topic, industry_news, mode: str = "trade",
-                 holding: str | None = None) -> str:
+                 holding: str | None = None, levels: dict | None = None) -> str:
     """mode="trade"：三輪多空辯論＋買賣點裁決；mode="vision"：產業願景四維度評級。"""
     last = df.iloc[-1]
+    level_block = ("\n【止盈與停損參考價位（程式計算，請引用）】\n" + "\n".join(levels_lines(levels)) + "\n"
+                   if levels and mode == "trade" else "")
     is_etf = fund.get("quoteType") == "ETF"
     summary = (fund.get("longBusinessSummary") or "無")[:1200]
     industry_lines = "\n".join(
@@ -580,7 +642,7 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 - 量比（今日量 / 20 日均量）={vol_ratio:.2f}
 - 系統趨勢評分：{score}/100（{label}）
 {factor_lines}
-
+{level_block}
 【近期事件】
 {event_lines}
 
@@ -613,10 +675,11 @@ HOLDING_FORMAT = """
 以及目前浮盈或浮虧對操作心態與風險承受度的意義。
 ### 2. 三種策略的觸發條件
 用表格列出（欄位：策略｜觸發條件｜具體價位｜理由｜以使用者股數估算的損益金額）：
-- 🛡️ **續抱觀察**：必須給出「移動停利價」（獲利時）或「停損防守價」（虧損時）的具體數字
-- 💰 **逢高分批獲利了結**：在哪些價位或條件分幾批賣出、每批比例
-- ⛔ **破線停損退場**：跌破哪個具體價位就出場，以及屆時的預估損益金額
-價位必須引用上方的支撐、壓力、均線、成本價或損益兩平價；損益金額以使用者的持有股數計算（可四捨五入）。
+- 🛡️ **續抱觀察**：必須給出「移動停利價」（MA5 短線／MA20 波段，獲利時）或「停損防守價」（虧損時）的具體數字
+- 💰 **逢高分批獲利了結**：第一止盈價賣出幾成、剩餘部位的移動停利價、第二止盈價如何處理，每批寫出價位、比例與預估淨賺金額
+- ⛔ **破線停損退場**：跌破哪個具體價位（或虧損達幾 %）就出場，以及屆時的預估損益金額
+價位必須引用上方的止盈目標、移動停利、停損防守、支撐、壓力、均線、成本價或損益兩平價；
+損益金額請優先引用「若在各價位全數賣出的預估淨損益」，分批時依比例換算（可四捨五入）。
 ### 3. ✅ 綜合建議
 在「續抱觀察／逢高分批獲利了結／破線停損退場」三者中明確選一個作為目前首選，一句話說明理由，
 並結合最新新聞波動、支撐壓力位與產業前景。
@@ -624,7 +687,7 @@ HOLDING_FORMAT = """
 
 
 def holding_context(name: str, h: dict, last: pd.Series, support: float, resistance: float,
-                    vision_text: str | None = None) -> str:
+                    vision_text: str | None = None, levels: dict | None = None, symbol: str = "") -> str:
     """給 AI 的使用者持倉資訊（只在使用者有持股時加入 prompt）。"""
     def dist(level: float) -> str:
         return f"{level:,.2f}（現價{'高於' if h['price'] >= level else '低於'}此價 {abs(h['price'] / level - 1) * 100:.1f}%）"
@@ -644,6 +707,12 @@ def holding_context(name: str, h: dict, last: pd.Series, support: float, resista
         f"- 位置：近 20 日支撐 {dist(support)}；近 20 日壓力 {dist(resistance)}；"
         f"MA20 {dist(last['MA20'])}；MA60 {dist(last['MA60'])}",
     ]
+    if levels:
+        lines.append("- 若在以下價位「全數賣出」的預估淨損益（已扣賣出手續費與證交稅）：")
+        for label, key in (("第一止盈", "t1"), ("第二止盈", "t2"), ("MA5 移動停利", "ma5"),
+                           ("MA20 移動停利", "ma20"), ("停損防守", "stop")):
+            r = exit_net(symbol, h["shares"], h["cost"], levels[key])
+            lines.append(f"  - {label} {levels[key]:,.2f} 元 → {r['net']:+,.0f} 元（{r['net_pct']:+.2f}%）")
     if vision_text:
         lines += ["", "【先前完成的 AI 產業願景評估摘要（供參考）】", vision_text[:1500]]
     return "\n".join(lines)
@@ -674,8 +743,19 @@ TRADE_FORMAT = """請先讓 🐂 多方分析師與 🐻 空方分析師進行�
 ### 消息面與技術面是否一致
 ### 短線（數日～2 週）買賣點
 ### 波段（1～3 個月）買賣點
-### 風險提示與停損
+### 💰 分批止盈計畫
+（必填，引用上方「止盈與停損參考價位」：例如觸及第一止盈 XX 元先獲利了結 50%，剩餘 50% 改以 MA5／MA20 移動停利 XX 元防守，
+觸及第二止盈 XX 元再出清或續抱；每一批都要寫出價位與賣出比例）
+### 🛑 嚴格停損防線
+（必填：跌破哪個具體價位或虧損達幾 % 必須無條件停損退場，並說明這個價位的依據與賺賠比是否划算）
+### 風險提示
 """
+
+EXIT_RULES = """
+【止盈＋停損雙向風控（必填）】
+- 💰 分批止盈計畫：寫出第一止盈價與賣出比例（例如先了結 50%），剩餘部位改用 MA5 或 MA20 移動停利防守價，以及第二止盈價的處理方式。
+- 🛑 嚴格停損防線：寫出跌破哪個價位（或虧損達幾 %）必須停損退場。
+- 價位請引用提供的止盈／停損參考價位，不可自行捏造。"""
 
 VISION_FORMAT = """請依下列格式輸出：
 ## 1. 產業願景與未來性評估
@@ -1329,6 +1409,7 @@ def stock_snapshot(symbol: str, period: str) -> dict | None:
         "score": score,
         "ma20": float(last["MA20"]), "ma60": float(last["MA60"]),
         "support": float(full["Low"].iloc[-20:].min()), "resistance": float(full["High"].iloc[-20:].max()),
+        "levels": risk_levels(full),
     }
 
 
@@ -1377,7 +1458,8 @@ def market_name_map() -> dict[str, str]:
 
 @st.cache_data(ttl=1800, max_entries=20, show_spinner=False)
 def load_histories(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
-    """批次下載近 6 個月日 K（MA60 需要至少 60 根）。只保留 Close、Volume 兩欄並轉成 float32。"""
+    """批次下載近 6 個月日 K（MA60 需要至少 60 根）。只保留 High、Low、Close、Volume 並轉成 float32
+    （High／Low 用於止盈停損價位的 ATR 與高低點）。"""
     if not symbols:
         return {}
     raw = yf.download(list(symbols), period="6mo", group_by="ticker", auto_adjust=False,
@@ -1385,7 +1467,7 @@ def load_histories(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
     out = {}
     for s in symbols:
         try:
-            out[s] = raw[s][["Close", "Volume"]].dropna(subset=["Close"]).astype("float32")
+            out[s] = raw[s][["High", "Low", "Close", "Volume"]].dropna(subset=["Close"]).astype("float32")
         except KeyError:
             continue
     del raw
@@ -1495,6 +1577,25 @@ def budget_quote(price: float, budget: float, rule: dict) -> dict:
     return out
 
 
+def exit_levels_fact(symbol: str, lv: dict, budget: float, rule: dict) -> dict:
+    """事實包用的止盈／停損價位，並以全額預算買進後在各價位全數賣出的預估淨損益。"""
+    out = {
+        "第一止盈": f"{lv['t1']:,.2f}（{lv['t1_basis']}，距現價 {(lv['t1'] / lv['close'] - 1) * 100:+.1f}%）",
+        "第二止盈": f"{lv['t2']:,.2f}（{lv['t2_basis']}，距現價 {(lv['t2'] / lv['close'] - 1) * 100:+.1f}%）",
+        "移動停利MA5": round(lv["ma5"], 2), "移動停利MA20": round(lv["ma20"], 2),
+        "停損防守": f"{lv['stop']:,.2f}（近 20 日支撐下方 3%，距現價 {(lv['stop'] / lv['close'] - 1) * 100:+.1f}%）",
+        "賺賠比（賺:賠）": f"{lv['rr']:.2f} : 1" if lv["rr"] is not None else None,
+        "ATR14": round(lv["atr"], 2),
+    }
+    n = max_buy_shares(budget, lv["close"], rule)
+    if n:
+        avg = buy_cash_needed(n, lv["close"], rule)[0] / n
+        for label, key in (("第一止盈", "t1"), ("第二止盈", "t2"), ("停損防守", "stop")):
+            r = exit_net(symbol, n, avg, lv[key])
+            out[f"全額預算買 {n:,} 股後於{label}全數賣出預估淨損益"] = f"{r['net']:+,.0f} 元（{r['net_pct']:+.2f}%）"
+    return out
+
+
 def run_budget_screen(budget: int, api_key: str) -> dict:
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1525,6 +1626,7 @@ def run_budget_screen(budget: int, api_key: str) -> dict:
     if not b_c.empty and not a_top.empty:
         b_c = b_c[~b_c["symbol"].isin(a_top["symbol"])]
     b_top = ms.stage2(b_c, hist, BUDGET_STRATEGY, BUDGET_POOL, BUDGET_B_N) if not b_c.empty else pd.DataFrame()
+    level_map = {s: risk_levels(hist.get(s)) for top in (a_top, b_top) if not top.empty for s in top["symbol"]}
     del hist
 
     status.write("④ 蒐集近 7 天新聞與官方產業別、主要經營業務…")
@@ -1560,7 +1662,9 @@ def run_budget_screen(budget: int, api_key: str) -> dict:
                 cost1, fee1 = buy_cash_needed(1000, float(r["close"]), rule)
                 fact["買1整張含手續費"] = f"{cost1:,} 元（手續費 {fee1:,} 元）"
             fact["預算試算"] = budget_quote(float(r["close"]), budget, rule)
-            items.append({"symbol": r["symbol"], "fact": fact})
+            if lv := level_map.get(r["symbol"]):
+                fact["止盈停損參考"] = exit_levels_fact(r["symbol"], lv, budget, rule)
+            items.append({"symbol": r["symbol"], "fact": fact, "levels": lv})
         groups[gname] = items
 
     ai_text, ai_error = None, None
@@ -1590,7 +1694,9 @@ BUDGET_SYSTEM = """你是台灣股市的小資金配置顧問，任務是依使�
 - 每個方案的總花費（含買進手續費）都不得超過可用預算；股數必須是整數，並寫成「X 張 Y 股」或「Y 股（零股）」。
 - 可買股數與花費請優先直接引用事實包「預算試算」欄位的數字；若使用其他金額拆分，手續費依提供的券商規則計算（無條件捨去、套用低消，整股與零股分開計費）。
 - 引用新聞時寫出事實包中的標題；沒有新聞的股票要明說「近 7 天無相關新聞，僅依量價與技術面」。
-- 每檔推薦股票都要寫出「代號＋名稱」、建議買進價位（參考收盤價、MA5、MA20）與停損價。
+- 每檔推薦股票都要寫出「代號＋名稱」、建議買進價位（參考收盤價、MA5、MA20），以及完整的雙向風控：
+  💰 分批止盈計畫（第一止盈價先了結幾成、剩餘部位以 MA5／MA20 移動停利、第二止盈價如何處理）與
+  🛑 嚴格停損防線（跌破哪個價位或虧損幾 % 必須出場）；價位與預估淨損益請引用事實包「止盈停損參考」。
 - 最後提醒：以上為資金配置情境分析，非投資建議，請依個人狀況自行判斷。"""
 
 
@@ -1611,7 +1717,9 @@ def build_budget_prompt(budget: int, rule: dict, groups: dict[str, list[dict]]) 
 【B 組：1 股就買得起的全市場強勢潛力股（適合零股配置、日成交 ≥ {BUDGET_B_MIN_LOTS:,} 張）】
 {dump(groups['B'])}
 
-請設計 3 套總花費不超過 {budget:,} 元的購買組合，依序輸出：
+請設計 3 套總花費不超過 {budget:,} 元的購買組合。每套方案的每一檔股票，表格或條列中都必須包含
+「💰 分批止盈計畫」（例：觸及第一止盈 XX 元先賣 50%，剩餘改以 MA5 XX 元移動停利，第二止盈 XX 元出清）與
+「🛑 停損防線」（跌破 XX 元或虧損 X% 出場），並寫出止盈／停損時的預估淨損益金額。依序輸出：
 
 ## 方案一：🎯 集中火力單押型
 把預算集中在 1 檔目前勝率最高的候選股。用表格列出：代號＋名稱｜可買股數｜預估花費（含手續費）｜手續費｜建議買進價位｜停損點；表格下方說明選它的理由（引用技術面數據與新聞標題）與主要風險。
@@ -1859,7 +1967,8 @@ ALLOC_FORMAT = """請依序輸出以下三個區塊：
 ## (3) 🧯 資金控管與停損紀律提醒
 - 建議保留多少緊急預備金（金額與比例）。
 - 單一個股最高佔總資產比例上限、避免單筆重壓的具體做法。
-- 每檔建議標的的停損價或停損條件。"""
+- 每檔建議標的（含現有持股）的 💰 分批止盈計畫（第一止盈價先賣幾成、剩餘以 MA5／MA20 移動停利、第二止盈價）
+  與 🛑 嚴格停損防線（跌破哪個價位或虧損幾 % 出場），價位請引用提供的止盈／停損參考。"""
 
 
 def build_allocation_prompt(lvl: dict, calcs: dict[str, dict], snaps: dict) -> str:
@@ -1900,6 +2009,8 @@ def build_allocation_prompt(lvl: dict, calcs: dict[str, dict], snaps: dict) -> s
             f"- {load_name(sym)}（{sym}）{'【已持有】' if sym in calcs else ''}：現價 {s['close']:,.2f}"
             f"（{s['pct']:+.2f}%）、評分 {s['score']}（{trend_light(s['score'])[0]}）、RSI {s['rsi']:.1f}、"
             f"MA20 {s['ma20']:,.2f}、MA60 {s['ma60']:,.2f}、近 20 日支撐 {s['support']:,.2f}／壓力 {s['resistance']:,.2f}；"
+            + (f"第一止盈 {lv['t1']:,.2f}、第二止盈 {lv['t2']:,.2f}、MA5 移動停利 {lv['ma5']:,.2f}、"
+               f"停損防守 {lv['stop']:,.2f}；" if (lv := s.get("levels")) else "")
             + unit_cost(float(s["close"]))
         )
     screen = st.session_state.get("screen") or {}
@@ -2220,6 +2331,56 @@ def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) ->
             st.markdown(result["text"].replace("$", r"\$"))
 
 
+def render_exit_plan(symbol: str, lv: dict, holding: dict | None) -> None:
+    """🎯 止盈 × 移動停利 × 停損 雙向風控價位，並以持股（或可用現金可買股數）試算淨損益。"""
+    price = lv["close"]
+    basis, shares, avg = None, 0, 0.0
+    if holding:
+        shares, avg = holding["shares"], holding["cost"]
+        basis = f"以您的持股 {lots_text(shares)}、均價 {avg:,.2f} 元試算"
+    elif (cash := st.session_state.get("cash", 0)) > 0:
+        rule = fee_rule()
+        shares = max_buy_shares(cash, price, rule)
+        if shares:
+            need = buy_cash_needed(shares, price, rule)[0]
+            avg = need / shares  # 均價含買進手續費
+            basis = f"以可用現金 {cash:,.0f} 元在現價買進 {lots_text(shares)}（含手續費均價 {avg:,.2f}）試算"
+
+    rows = []
+    for label, key, basis_txt in (
+        ("🎯 第一止盈（短線壓力區）", "t1", lv["t1_basis"]),
+        ("🚀 第二止盈（波段延伸區）", "t2", lv["t2_basis"]),
+        ("🛡️ 移動停利・短線（MA5）", "ma5", "收盤跌破 MA5 先減碼"),
+        ("🛡️ 移動停利・波段（MA20）", "ma20", "收盤跌破 MA20 出清波段部位"),
+        ("🛑 停損防守", "stop", f"近 20 日支撐 {lv['support']:,.2f} 下方 3%"),
+    ):
+        v = lv[key]
+        row = {"價位類型": label, "價位": f"{v:,.2f}", "距現價": f"{(v / price - 1) * 100:+.1f}%", "依據": basis_txt}
+        if basis:
+            r = exit_net(symbol, shares, avg, v)
+            row["若全數賣出預估淨損益"] = f"{r['net']:+,.0f} 元（{r['net_pct']:+.2f}%）"
+        rows.append(row)
+
+    with st.container(border=True):
+        st.subheader("🎯 止盈 × 移動停利 × 停損：雙向風控價位")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.markdown(big_number("第一止盈", f"{lv['t1']:,.2f}", UP_COLOR), unsafe_allow_html=True)
+        k2.markdown(big_number("第二止盈", f"{lv['t2']:,.2f}", UP_COLOR), unsafe_allow_html=True)
+        k3.markdown(big_number("停損防守", f"{lv['stop']:,.2f}", DOWN_COLOR), unsafe_allow_html=True)
+        rr = lv["rr"]
+        k4.markdown(big_number("賺賠比（賺:賠）", f"{rr:.2f} : 1" if rr is not None else "—",
+                               UP_COLOR if rr and rr >= 1.5 else "#757575"), unsafe_allow_html=True)
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        if basis:
+            t1 = exit_net(symbol, shares, avg, lv["t1"])
+            st.caption(f"💵 {basis}：若在第一止盈 {lv['t1']:,.2f} 元全數止盈賣出，扣除手續費與證交稅後預計可淨賺 "
+                       f"**{t1['net']:+,.0f} 元（報酬率 {t1['net_pct']:+.2f}%）**。" + fee_rule_caption())
+        else:
+            st.caption("💡 在左側輸入這檔的持有股數與均價，或填入可用現金，即可算出每個價位全數賣出的預估淨損益。")
+        st.caption(f"ATR14（平均真實波動）{lv['atr']:,.2f} 元｜布林上軌 {lv['bb_up']:,.2f}｜近 60 日最高 {lv['high60']:,.2f}。"
+                   "建議：觸及第一止盈先了結一部分，剩餘部位以 MA5／MA20 移動停利；收盤跌破停損防守價無條件出場。")
+
+
 def render_cash_calculator(symbol: str, price: float, holding: dict | None) -> None:
     """🧮 資金可買股數與攤平試算機（可用現金 > 0 時顯示）。"""
     cash = st.session_state.get("cash", 0)
@@ -2367,15 +2528,16 @@ def page_stock() -> None:
     score, factors = score_signals(full)
     label, label_color = score_label(score)
     buys, risks = trade_points(full, support, resistance)
+    levels = risk_levels(full)
     holding_text = None
     if holding:
         vision = st.session_state.get("ai_vision")
         vision_text = vision["text"] if vision and vision["key"][:2] == (symbol, str(full.index[-1].date())) else None
-        holding_text = holding_context(name, holding, last, support, resistance, vision_text)
+        holding_text = holding_context(name, holding, last, support, resistance, vision_text, levels, symbol)
     ai_args = dict(name=name, symbol=symbol, df=full, change=change, pct=pct, support=support,
                    resistance=resistance, vol_ratio=vol_ratio, score=score, label=label, factors=factors,
                    events=events, news=news, fund=fund, topic=topic, industry_news=industry_news,
-                   holding=holding_text)
+                   holding=holding_text, levels=levels)
 
     # 子分頁開啟狀態會被記住：按下 AI／模擬按鈕重新整理後仍停留在同一分頁，且只渲染目前開啟的分頁
     t_chart, t_vision, t_sim = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
@@ -2427,12 +2589,20 @@ def page_stock() -> None:
                 st.markdown(f"<h4 style='color:{DOWN_COLOR}'>⚠️ 風險警示點（賣點／停損參考）</h4>", unsafe_allow_html=True)
                 st.markdown("\n".join(f"- {r}" for r in risks))
 
+            if levels:
+                render_exit_plan(symbol, levels, holding)
             render_cash_calculator(symbol, float(last["Close"]), holding)
 
             # =====================================================================
             # 技術線圖：K 線 + 均線 + 成交量 + RSI + MACD
             # =====================================================================
             st.subheader("📊 技術線圖")
+            if levels:
+                st.caption(f"紅色虛線＝止盈目標（上方空間 {(levels['t1'] / levels['close'] - 1) * 100:+.1f}%／"
+                           f"{(levels['t2'] / levels['close'] - 1) * 100:+.1f}%）；綠色虛線＝停損防守"
+                           f"（下方距離 {(levels['stop'] / levels['close'] - 1) * 100:+.1f}%）；"
+                           + (f"賺賠比（賺:賠）{levels['rr']:.2f} : 1" + ("（划算）" if levels["rr"] >= 1.5 else "（偏低，留意）")
+                              if levels["rr"] is not None else "現價已低於停損價"))
             fig = make_subplots(
                 rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03,
                 row_heights=[0.5, 0.15, 0.17, 0.18],
@@ -2449,6 +2619,16 @@ def page_stock() -> None:
                           annotation_text=f"支撐 {support:,.2f}", annotation_position="bottom left")
             fig.add_hline(y=resistance, line_dash="dot", line_color=UP_COLOR, row=1, col=1,
                           annotation_text=f"壓力 {resistance:,.2f}", annotation_position="top left")
+            if levels:  # 止盈目標（紅色虛線）與停損防守（綠色虛線），標註距現價幅度
+                px_now = levels["close"]
+                for y, text, color, pos in (
+                    (levels["t1"], "🎯 第一止盈", UP_COLOR, "top right"),
+                    (levels["t2"], "🚀 第二止盈", UP_COLOR, "top right"),
+                    (levels["stop"], "🛑 停損防守", DOWN_COLOR, "bottom right"),
+                ):
+                    fig.add_hline(y=y, line_dash="dash", line_color=color, line_width=1.6, row=1, col=1,
+                                  annotation_text=f"{text} {y:,.2f}（{(y / px_now - 1) * 100:+.1f}%）",
+                                  annotation_position=pos, annotation_font_color=color)
 
             vol_colors = [UP_COLOR if c >= o else DOWN_COLOR for o, c in zip(df["Open"], df["Close"])]
             fig.add_trace(go.Bar(x=df.index, y=df["Volume"] / 1000, name="成交量", marker_color=vol_colors,
@@ -2655,6 +2835,7 @@ def page_stock() -> None:
                     f"RSI(14) {last['RSI']:.1f}；MACD DIF {last['DIF']:.2f}／訊號線 {last['DEA']:.2f}",
                     f"近 20 日支撐 {support:,.2f}、壓力 {resistance:,.2f}；量比 {vol_ratio:.2f}",
                     f"系統趨勢評分 {score}/100（{label}）",
+                    *([ln.lstrip("- ") for ln in levels_lines(levels)] if levels else []),
                 ]
                 fundamental_lines = [
                     f"官方產業別：{(fund.get('official') or {}).get('產業別') or '無資料'}；"
@@ -2669,6 +2850,7 @@ def page_stock() -> None:
                     [f"{fmt_time(n['published'])} {n['title']}" for n in news],
                     [f"{fmt_time(n['published'])} {n['title']}" for n in industry_news],
                 )
+                prompt += "\n" + EXIT_RULES
                 if holding_text:
                     prompt += ("\n\n" + holding_text + "\n請在劇本矩陣與監控清單之後，"
                                "結合上方四種劇本的機率與價格區間，加上以下區塊：" + HOLDING_FORMAT)
@@ -2708,6 +2890,11 @@ def render_budget_stock(it: dict, prefix: str, budget: int) -> None:
             st.caption(f"💎 買 1 整張：{f['買1整張含手續費']}")
         full = next(iter(f["預算試算"].values()))
         st.caption(f"💵 {budget:,} 元全投入：{full}")
+        if lv := it.get("levels"):
+            net_t1 = next((v for k, v in f.get("止盈停損參考", {}).items() if "第一止盈全數賣出" in k), None)
+            st.caption(f"🎯 止盈 {lv['t1']:,.2f}／{lv['t2']:,.2f}｜🛡️ MA5 {lv['ma5']:,.2f}｜🛑 停損 {lv['stop']:,.2f}"
+                       + (f"｜賺賠比 {lv['rr']:.2f} : 1" if lv["rr"] is not None else "")
+                       + (f"｜第一止盈淨賺 {net_t1}" if net_t1 else ""))
         news = f.get("近7日新聞") or []
         if news:
             st.markdown("\n".join(f"- [{md_escape(n['標題'])}]({n['連結']})　<span style='opacity:.6;font-size:12px'>"
