@@ -630,13 +630,15 @@ def holding_context(name: str, h: dict, last: pd.Series, support: float, resista
     lines = [
         "【🎯 使用者目前持倉（請據此提供個人化的續抱／賣出建議）】",
         f"- 股票：{name}；持有 {lots_text(h['shares'])}",
-        f"- 買入均價 {h['cost']:,.2f} 元；總成本（含買進手續費）{h['total_cost']:,.0f} 元",
+        f"- 買入均價 {h['cost']:,.2f} 元（已含買進手續費）；總投入成本 {h['total_cost']:,.0f} 元",
         f"- 目前價 {h['price']:,.2f} 元；目前市值 {h['market_value']:,.0f} 元",
-        f"- 帳面未實現損益 {h['gross']:+,.0f} 元（{h['gross_pct']:+.2f}%），目前處於{'浮盈' if h['gross'] > 0 else '浮虧' if h['gross'] < 0 else '持平'}",
-        f"- 手續費依使用者券商【{h['broker']}】電子下單 {discount_text(h['discount'])}、低消 {h['min_fee']} 元計算",
-        f"- 扣除賣出手續費 {h['sell_fee']:,} 元與證交稅 {h['tax']:,} 元（稅率 {h['tax_rate'] * 100:.1f}%）後，"
-        f"預估淨損益 {h['net']:+,.0f} 元（{h['net_pct']:+.2f}%）",
-        f"- 損益兩平價（含買賣手續費與證交稅）：{h['breakeven']:,.2f} 元",
+        f"- 扣除預估賣出{'' if h['instant'] else '牌告'}手續費 {h['sell_fee']:,} 元與證交稅 {h['tax']:,} 元"
+        f"（稅率 {h['tax_rate'] * 100:.1f}%）後，券商 APP 帳面預估淨損益 {h['net']:+,.0f} 元（{h['net_pct']:+.2f}%），"
+        f"目前處於{'浮盈' if h['net'] > 0 else '浮虧' if h['net'] < 0 else '持平'}",
+        f"- 使用者券商【{h['broker']}】電子下單 {discount_text(h['discount'])}"
+        + ("，當下直接折抵" if h["instant"] else
+           f"，次月預計退還手續費折讓約 {h['rebate']:,} 元（含退傭實拿約 {h['net_rebate']:+,.0f} 元）"),
+        f"- 損益兩平價（含賣出手續費與證交稅）：{h['breakeven']:,.2f} 元",
         f"- 位置：近 20 日支撐 {dist(support)}；近 20 日壓力 {dist(resistance)}；"
         f"MA20 {dist(last['MA20'])}；MA60 {dist(last['MA60'])}",
     ]
@@ -992,18 +994,19 @@ def save_positions() -> None:
 FEE_RATE = 0.001425
 TAX_STOCK, TAX_ETF = 0.003, 0.001
 
-# 券商代號 → (顯示名稱, 折數 discount, 整股低消 min_fee_board, 零股低消 min_fee_odd)
-BROKERS: dict[str, tuple[str, float, int, int]] = {
-    "sinopac": ("永豐金證券（大戶投）", 0.20, 1, 1),
-    "cathay": ("國泰證券", 0.28, 1, 1),
-    "fubon": ("富邦證券", 0.18, 20, 1),
-    "skis": ("新光證券（一般戶 2.8折）", 0.28, 20, 1),
-    "skis_new": ("新光證券（新戶首年 0元）", 0.00, 0, 0),
-    "pocket": ("口袋證券", 0.28, 1, 1),
-    "kgi": ("凱基證券", 0.50, 20, 1),
-    "yuanta": ("元大證券", 0.60, 20, 1),
-    "esun_mega_capital": ("玉山 / 兆豐 / 群益（一般電子戶）", 0.50, 20, 1),
-    "custom": ("⚙️ 自訂折數與低消", 1.00, 20, 1),
+# 券商代號 → (顯示名稱, 折數 discount, 整股低消 min_fee_board, 零股低消 min_fee_odd, 當下直接折抵 instant)
+# instant=False：成交時先預扣牌告 0.1425%，次月退還折讓金（多數券商）；True：成交當下直接以折扣後手續費收取
+BROKERS: dict[str, tuple[str, float, int, int, bool]] = {
+    "sinopac": ("永豐金證券（大戶投）", 0.20, 1, 1, False),
+    "cathay": ("國泰證券", 0.28, 1, 1, True),
+    "fubon": ("富邦證券", 0.18, 20, 1, False),
+    "skis": ("新光證券（一般戶 2.8折）", 0.28, 20, 1, False),
+    "skis_new": ("新光證券（新戶首年 0元）", 0.00, 0, 0, False),
+    "pocket": ("口袋證券", 0.28, 1, 1, False),
+    "kgi": ("凱基證券", 0.50, 20, 1, False),
+    "yuanta": ("元大證券", 0.60, 20, 1, False),
+    "esun_mega_capital": ("玉山 / 兆豐 / 群益（一般電子戶）", 0.50, 20, 1, False),
+    "custom": ("⚙️ 自訂折數與低消", 1.00, 20, 1, False),
 }
 DEFAULT_BROKER = "sinopac"
 
@@ -1029,12 +1032,13 @@ def init_broker(code: str | None = None, custom: str | None = None) -> None:
 
 def fee_rule() -> dict:
     code = st.session_state.get("broker_code", DEFAULT_BROKER)
-    label, disc, mn_board, mn_odd = BROKERS.get(code, BROKERS[DEFAULT_BROKER])
+    label, disc, mn_board, mn_odd, instant = BROKERS.get(code, BROKERS[DEFAULT_BROKER])
     if code == "custom":
         label = "自訂"
         disc = float(st.session_state.get("broker_disc", 0.28))
         mn_board = mn_odd = int(st.session_state.get("broker_min", 20))
-    return {"code": code, "label": label, "discount": disc, "min_board": mn_board, "min_odd": mn_odd}
+    return {"code": code, "label": label, "discount": disc, "min_board": mn_board, "min_odd": mn_odd,
+            "instant": instant}
 
 
 def custom_fee_param() -> str | None:
@@ -1080,29 +1084,56 @@ def _round(x: float) -> int:  # 四捨五入（避免 Python round 的銀行家�
     return int(math.floor(x + 0.5))
 
 
+def _floor(x: float) -> int:  # 無條件捨去（加極小值，避免 1425.0 算成 1424.9999 的浮點誤差）
+    return int(math.floor(x + 1e-6))
+
+
 def calc_position(symbol: str, shares: int, cost: float, price: float, rule: dict | None = None) -> dict:
+    """與券商 APP（如永豐大戶投）一致的帳面損益：
+    - 買入均價已含買進手續費 → 總投入成本 = round(股數 × 均價)，不再另扣買進手續費
+    - 賣出手續費先以牌告 0.1425% 預扣（無條件捨去、套用低消），折讓金次月退還；
+      「當下直接折抵」的券商（如國泰）則直接以折抵後手續費計算
+    - 證交稅無條件捨去：股票 0.3%、ETF（00 開頭）0.1%"""
     rule = rule or fee_rule()
-    disc = rule["discount"]
+    disc, instant = rule["discount"], rule.get("instant", False)
     tax_rate = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
     min_fee = rule["min_board"] if shares >= 1000 else rule["min_odd"]  # < 1000 股套用零股低消
 
-    def fee(amount: float) -> int:
-        return 0 if disc == 0 or amount <= 0 else max(min_fee, _round(amount * FEE_RATE * disc))
-
-    buy_amount, market_value = shares * cost, shares * price
-    buy_fee, sell_fee, tax = fee(buy_amount), fee(market_value), _round(market_value * tax_rate)
-    total_cost = buy_amount + buy_fee
-    gross = market_value - buy_amount
-    net = market_value - buy_amount - buy_fee - sell_fee - tax
+    total_cost = _round(shares * cost)
+    market_value = round(shares * price, 2)
+    if instant:
+        sell_fee = 0 if disc == 0 else max(min_fee, _floor(market_value * FEE_RATE * disc))
+        rebate, fee_rate = 0, FEE_RATE * disc
+    else:
+        sell_fee = max(min_fee, _floor(market_value * FEE_RATE))
+        rebate, fee_rate = _floor(sell_fee * (1 - disc)), FEE_RATE
+    tax = _floor(market_value * tax_rate)
+    gross = market_value - total_cost
+    net = market_value - total_cost - sell_fee - tax  # APP 帳面預估淨損益
     return {
         "shares": shares, "cost": cost, "price": price, "tax_rate": tax_rate,
-        "broker": rule["label"], "discount": disc, "min_fee": min_fee,
-        "buy_amount": buy_amount, "total_cost": total_cost, "market_value": market_value,
-        "buy_fee": buy_fee, "sell_fee": sell_fee, "tax": tax,
-        "gross": gross, "gross_pct": gross / buy_amount * 100,
-        "net": net, "net_pct": net / total_cost * 100,
-        "breakeven": total_cost / (shares * (1 - FEE_RATE * disc - tax_rate)),
+        "broker": rule["label"], "discount": disc, "min_fee": min_fee, "instant": instant,
+        "total_cost": total_cost, "market_value": market_value,
+        "sell_fee": sell_fee, "tax": tax, "rebate": rebate,
+        "gross": gross, "gross_pct": gross / total_cost * 100,
+        "net": net, "net_pct": net / total_cost * 100,  # APP 帳面報酬率
+        "net_rebate": net + rebate,
+        "breakeven": total_cost / (shares * (1 - fee_rate - tax_rate)),
     }
+
+
+def fee_detail_text(c: dict, many: bool = False) -> str:
+    """損益卡片下方的手續費明細小字。"""
+    r = fee_rule()
+    head = f"預估賣出{'' if c['instant'] else '牌告'}手續費 {c['sell_fee']:,} 元＋證交稅 {c['tax']:,} 元"
+    if c["instant"]:
+        tail = f"{r['label']} {discount_text(r['discount'])}當下直接折抵（已以折抵後手續費計算）"
+    elif c["rebate"] > 0:
+        tail = (f"{r['label']} {discount_text(r['discount'])}次月預計再退折讓約 {c['rebate']:,} 元"
+                f"（含退傭實拿淨損益約 {c['net_rebate']:+,.0f} 元）")
+    else:
+        tail = f"{r['label']} 無折讓退還"
+    return f"🧾 {'合計' if many else ''}{head}｜{tail}"
 
 
 def pnl_color(v: float) -> str:
@@ -1410,7 +1441,8 @@ with st.sidebar:
                     p1, p2 = st.columns(2)
                     p1.number_input("持有股數", key=f"pos_sh_{sym}", min_value=0, max_value=10**9, step=1000)
                     p2.number_input("買入均價（元）", key=f"pos_px_{sym}", min_value=0.0, max_value=999999.0,
-                                    step=0.5, format="%.2f")
+                                    step=0.5, format="%.2f",
+                                    help="請填券商 APP 顯示的成交均價（已含買進手續費），損益才會與 APP 一致。")
                 st.form_submit_button("💾 儲存持倉", on_click=save_positions, type="primary", width="stretch")
     st.caption("💾 清單與持倉只保存在你自己的瀏覽器與網址中（網站不會集中儲存，與其他使用者完全分開），"
                "重新整理或網站更新後都會保留；也可加入書籤或換裝置開啟。")
@@ -1506,21 +1538,22 @@ def page_board() -> None:
 
 def render_portfolio_summary(calcs: dict[str, dict], no_price: list[str]) -> None:
     tot = {k: sum(c[k] for c in calcs.values())
-           for k in ("total_cost", "buy_amount", "market_value", "gross", "net", "buy_fee", "sell_fee", "tax")}
+           for k in ("total_cost", "market_value", "gross", "net", "sell_fee", "tax", "rebate", "net_rebate")}
     net_pct = tot["net"] / tot["total_cost"] * 100
-    gross_pct = tot["gross"] / tot["buy_amount"] * 100
+    gross_pct = tot["gross"] / tot["total_cost"] * 100
     color = pnl_color(tot["net"])
     with st.container(border=True):
         st.subheader("💼 我的投資組合總損益摘要")
         k1, k2, k3, k4 = st.columns(4)
-        k1.markdown(big_number("總成本（含買進手續費）", f"{tot['total_cost']:,.0f}", "#424242"), unsafe_allow_html=True)
+        k1.markdown(big_number("總投入成本", f"{tot['total_cost']:,.0f}", "#424242"), unsafe_allow_html=True)
         k2.markdown(big_number("總市值", f"{tot['market_value']:,.0f}", "#424242"), unsafe_allow_html=True)
-        k3.markdown(big_number("總預估淨損益", f"{tot['net']:+,.0f}", color), unsafe_allow_html=True)
-        k4.markdown(big_number("總報酬率（淨）", f"{net_pct:+.2f}%", color), unsafe_allow_html=True)
+        k3.markdown(big_number("APP 帳面預估淨損益", f"{tot['net']:+,.0f}", color), unsafe_allow_html=True)
+        k4.markdown(big_number("APP 帳面報酬率", f"{net_pct:+.2f}%", color), unsafe_allow_html=True)
         st.caption(
-            f"帳面未實現損益 {tot['gross']:+,.0f} 元（{gross_pct:+.2f}%）；預估淨損益已扣除買進手續費 {tot['buy_fee']:,} 元、"
-            f"賣出手續費 {tot['sell_fee']:,} 元與證交稅 {tot['tax']:,} 元。共 {len(calcs)} 檔持股，以最新收盤價計算。"
+            f"未扣費用的價差損益 {tot['gross']:+,.0f} 元（{gross_pct:+.2f}%）。總投入成本 = 股數 × 買入均價"
+            f"（券商 APP 均價已含買進手續費，不重複扣）。共 {len(calcs)} 檔持股，以最新收盤價計算。"
         )
+        st.caption(fee_detail_text({**tot, "instant": fee_rule()["instant"]}, many=len(calcs) > 1))
         etf_only = all(s.split(".")[0].startswith("00") for s in calcs)
         stock_only = not any(s.split(".")[0].startswith("00") for s in calcs)
         st.caption(fee_rule_caption(TAX_ETF if etf_only else TAX_STOCK if stock_only else None)
@@ -1540,13 +1573,13 @@ def render_watchlist_table(wl: list[str], snaps: dict, calcs: dict[str, dict]) -
             "持有股數": c["shares"] if c else 0,
             "買入均價": c["cost"] if c else None,
             "市值": c["market_value"] if c else None,
-            "帳面損益(元)": c["gross"] if c else None,
-            "帳面報酬%": c["gross_pct"] if c else None,
-            "預估淨損益(元)": c["net"] if c else None,
-            "淨報酬%": c["net_pct"] if c else None,
+            "價差損益(元)": c["gross"] if c else None,
+            "價差報酬%": c["gross_pct"] if c else None,
+            "APP帳面淨損益(元)": c["net"] if c else None,
+            "APP帳面報酬%": c["net_pct"] if c else None,
         })
     df = pd.DataFrame(rows)
-    pnl_cols = ["漲跌幅%", "帳面損益(元)", "帳面報酬%", "預估淨損益(元)", "淨報酬%"]
+    pnl_cols = ["漲跌幅%", "價差損益(元)", "價差報酬%", "APP帳面淨損益(元)", "APP帳面報酬%"]
 
     def color(v):
         if v is None or pd.isna(v) or v == 0:
@@ -1555,7 +1588,7 @@ def render_watchlist_table(wl: list[str], snaps: dict, calcs: dict[str, dict]) -
 
     styled = df.style.map(color, subset=pnl_cols).format({
         "收盤價": "{:,.2f}", "漲跌幅%": "{:+.2f}%", "持有股數": "{:,}", "買入均價": "{:,.2f}", "市值": "{:,.0f}",
-        "帳面損益(元)": "{:+,.0f}", "帳面報酬%": "{:+.2f}%", "預估淨損益(元)": "{:+,.0f}", "淨報酬%": "{:+.2f}%",
+        "價差損益(元)": "{:+,.0f}", "價差報酬%": "{:+.2f}%", "APP帳面淨損益(元)": "{:+,.0f}", "APP帳面報酬%": "{:+.2f}%",
     }, na_rep="—")
     st.markdown("**📋 自選股與持倉明細**")
     st.dataframe(styled, hide_index=True, width="stretch")
@@ -1779,18 +1812,13 @@ def render_holding_dashboard(h: dict, support: float, resistance: float, last: p
         k1.markdown(big_number("持有股數", f"{h['shares']:,}", "#424242"), unsafe_allow_html=True)
         k2.markdown(big_number("買入均價", f"{h['cost']:,.2f}", "#424242"), unsafe_allow_html=True)
         k3.markdown(big_number("目前市值", f"{h['market_value']:,.0f}", "#424242"), unsafe_allow_html=True)
-        k4.markdown(big_number("帳面損益", f"{h['gross']:+,.0f}", pnl_color(h["gross"])), unsafe_allow_html=True)
-        k5.markdown(big_number("帳面報酬率", f"{h['gross_pct']:+.2f}%", pnl_color(h["gross"])), unsafe_allow_html=True)
-        st.markdown(
-            f"<div style='margin-top:6px'>預估淨損益（扣除買賣手續費與證交稅）："
-            f"<b style='font-size:1.35rem;color:{color}'>{h['net']:+,.0f} 元（{h['net_pct']:+.2f}%）</b></div>",
-            unsafe_allow_html=True,
-        )
+        k4.markdown(big_number("APP 帳面淨損益", f"{h['net']:+,.0f}", color), unsafe_allow_html=True)
+        k5.markdown(big_number("APP 帳面報酬率", f"{h['net_pct']:+.2f}%", color), unsafe_allow_html=True)
         st.caption(
-            f"{lots_text(h['shares'])}｜總成本 {h['total_cost']:,.0f} 元（含買進手續費 {h['buy_fee']:,} 元）｜"
-            f"賣出手續費 {h['sell_fee']:,} 元＋證交稅 {h['tax']:,} 元（{h['tax_rate'] * 100:.1f}%）｜"
-            f"**損益兩平價 {h['breakeven']:,.2f} 元**"
+            f"{lots_text(h['shares'])}｜總投入成本 {h['total_cost']:,.0f} 元（均價已含買進手續費）｜"
+            f"未扣費用價差 {h['gross']:+,.0f} 元（{h['gross_pct']:+.2f}%）｜**損益兩平價 {h['breakeven']:,.2f} 元**"
         )
+        st.caption(fee_detail_text(h))
         st.caption(fee_rule_caption(h["tax_rate"], h["shares"]))
         price = h["price"]
         refs = [("近 20 日支撐", support), ("MA20", last["MA20"]), ("MA60", last["MA60"]),
