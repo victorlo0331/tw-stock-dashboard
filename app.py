@@ -46,7 +46,6 @@ SYMBOL_RE = re.compile(r"^\d{4,6}[A-Z]?\.(TW|TWO)$")
 PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
-SCREEN_MODEL = "gemini-3.5-flash-lite"  # 全市場海選實證說明固定使用的模型
 
 # 功能導航：三個主入口，以及個股深度分析工作區的子分頁
 PAGE_SCAN = "🔍 全市場 Top 10 潛力股雷達"
@@ -553,6 +552,61 @@ def run_gemini(api_key: str, model: str, prompt: str, system: str = SYSTEM_PROMP
     return resp.text or ("{}" if json_mode else "（AI 未回傳內容）")
 
 
+FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
+RETRY_CODES = {429, 500, 502, 503, 504}  # 塞車／限流／暫時性伺服器錯誤：等 2 秒重試一次，再不行換下一個模型
+SKIP_CODES = {404}                       # 模型不存在或已下架：直接換下一個模型
+FALLBACK_NOTE = "（註：主模型尖峰塞車，已自動切換為備援模型完成分析）"
+
+
+def _error_code(e: Exception) -> int | None:
+    code = getattr(e, "code", None)
+    if isinstance(code, int):
+        return code
+    m = re.match(r"\s*(\d{3})\b", str(e))
+    return int(m.group(1)) if m else None
+
+
+def call_gemini_with_fallback(prompt: str, system_instruction: str | None = None, *,
+                              json_mode: bool = False, temperature: float = 0.4,
+                              retry_wait: float = 2.0) -> str:
+    """統一的 Gemini 呼叫：依「使用者選擇的模型 → 備援清單」逐一嘗試。
+
+    - 503／429 等暫時性錯誤：等待 retry_wait 秒重試一次，仍失敗就切換到下一個模型。
+    - 404（模型不存在）：直接切換。
+    - 其他錯誤（例如 API Key 無效）：立即拋出，不浪費額度。
+    - 由備援模型完成時，一般文字結果會在最後附上一行小字備註；JSON 模式不附加（避免破壞格式），
+      改記錄在 st.session_state["gemini_last"] 供畫面顯示。
+    """
+    import time
+
+    models = list(dict.fromkeys([model, *FALLBACK_MODELS]))  # 去除重複、保留順序
+    system = system_instruction or SYSTEM_PROMPT
+    tried: list[str] = []
+    last_error: Exception | None = None
+    for i, m in enumerate(models):
+        for attempt in (1, 2):
+            try:
+                text = run_gemini(api_key, m, prompt, system=system, json_mode=json_mode, temperature=temperature)
+            except Exception as e:  # noqa: BLE001
+                code, last_error = _error_code(e), e
+                if code in RETRY_CODES and attempt == 1:
+                    st.toast(f"⏳ {m} 暫時塞車（{code}），{retry_wait:.0f} 秒後重試…")
+                    time.sleep(retry_wait)
+                    continue
+                if code in RETRY_CODES | SKIP_CODES:
+                    tried.append(f"{m}（{code}）")
+                    if i + 1 < len(models):
+                        st.toast(f"🔁 {m} 無法使用（{code}），自動切換為備援模型 {models[i + 1]}")
+                    break
+                raise  # 非暫時性錯誤：直接回報
+            fell_back = i > 0
+            st.session_state["gemini_last"] = {"model": m, "fell_back": fell_back, "tried": tried}
+            if fell_back and not json_mode:
+                text += f"\n\n---\n*{FALLBACK_NOTE}主模型 `{model}` → 備援模型 `{m}`*"
+            return text
+    raise RuntimeError(f"所有模型皆暫時無法使用：{'、'.join(tried)}。最後錯誤：{last_error}")
+
+
 # =====================================================================
 # 小工具
 # =====================================================================
@@ -833,12 +887,13 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
     facts = [ms.fact_sheet(i, r, n, p)
              for i, ((_, r), n, p) in enumerate(zip(top.iterrows(), news_list, profiles), 1)]
 
-    ai, ai_error = {}, None
+    ai, ai_error, ai_model = {}, None, None
     if api_key and facts:
-        status.write(f"⑤ Gemini（{SCREEN_MODEL}）依事實包撰寫實證說明…")
+        status.write(f"⑤ Gemini（{model}，塞車時自動切換備援模型）依事實包撰寫實證說明…")
         try:
-            data = json.loads(run_gemini(api_key, SCREEN_MODEL, ms.build_screen_prompt(strategy, facts),
-                                         system=ms.SCREEN_SYSTEM_PROMPT, json_mode=True, temperature=0.2))
+            data = json.loads(call_gemini_with_fallback(ms.build_screen_prompt(strategy, facts),
+                                                        ms.SCREEN_SYSTEM_PROMPT, json_mode=True, temperature=0.2))
+            ai_model = st.session_state.get("gemini_last")
             ai = {str(s.get("code", "")).strip(): s for s in data.get("stocks", [])}
         except Exception as e:  # noqa: BLE001
             ai_error = f"{type(e).__name__}: {e}"
@@ -851,6 +906,7 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
         "facts": facts,
         "ai": ai,
         "ai_error": ai_error,
+        "ai_model": ai_model,
         "errors": errors,
         "time": pd.Timestamp.now(tz=TZ).strftime("%m/%d %H:%M"),
     }
@@ -1110,6 +1166,8 @@ def page_scan() -> None:
             st.warning(f"可取得完整 60 日 K 線的股票只有 {final_n} 檔，無法湊滿 {ms.TOP_N} 檔。")
         if screen["ai_error"]:
             st.error(f"AI 說明產生失敗：{screen['ai_error'][:300]}")
+        if (screen.get("ai_model") or {}).get("fell_back"):
+            st.caption(f"{FALLBACK_NOTE}使用模型：`{screen['ai_model']['model']}`")
 
         with st.expander(f"📋 第一階段 {ms.STAGE1_SIZE} 檔候選名單"):
             s1 = screen["stage1"][["code", "name", "market", "close", "pct", "lots", "pe", "yield", "s1", "meets"]]
@@ -1144,7 +1202,7 @@ def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) ->
         prompt = build_prompt(**args, mode=mode)
         with st.spinner(f"Gemini（{model}）分析中，約需 20–60 秒…"):
             try:
-                st.session_state[state_key] = {"key": ai_key, "text": run_gemini(api_key, model, prompt)}
+                st.session_state[state_key] = {"key": ai_key, "text": call_gemini_with_fallback(prompt)}
             except Exception as e:
                 st.error(f"AI 分析失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
     result = st.session_state.get(state_key)
@@ -1469,7 +1527,7 @@ def page_stock() -> None:
                 )
                 with st.spinner(f"Gemini（{model}）三方推演中，約需 30–90 秒…"):
                     try:
-                        st.session_state["sim_ai"] = {"key": sim_ai_key, "text": run_gemini(api_key, model, prompt)}
+                        st.session_state["sim_ai"] = {"key": sim_ai_key, "text": call_gemini_with_fallback(prompt)}
                     except Exception as e:
                         st.error(f"AI 推演失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
             sim_ai = st.session_state.get("sim_ai")
