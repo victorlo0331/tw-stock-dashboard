@@ -24,7 +24,19 @@ COMMON_STOCKS = {
     "2317.TW": "鴻海",
     "2454.TW": "聯發科",
     "0050.TW": "元大台灣50",
+    "0056.TW": "元大高股息",
+    "2308.TW": "台達電",
+    "2382.TW": "廣達",
+    "2412.TW": "中華電",
+    "2603.TW": "長榮",
+    "2881.TW": "富邦金",
+    "2882.TW": "國泰金",
+    "2891.TW": "中信金",
+    "3711.TW": "日月光投控",
 }
+DEFAULT_WATCHLIST = ["2330.TW", "2317.TW", "2454.TW", "0050.TW"]
+# 4～6 位數字（ETF 可能帶一個英文字尾，如 00631L），上市 .TW／上櫃 .TWO
+SYMBOL_RE = re.compile(r"^\d{4,6}[A-Z]?\.(TW|TWO)$")
 
 PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
@@ -409,13 +421,131 @@ def big_number(label: str, value: str, color: str) -> str:
 
 
 # =====================================================================
+# 自選股清單
+# =====================================================================
+def normalize_symbol(raw: str) -> str:
+    """去空白、轉大寫；只打數字時自動補 .TW。"""
+    s = (raw or "").strip().upper()
+    return f"{s}.TW" if s and "." not in s else s
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def has_price_data(symbol: str) -> bool:
+    try:
+        return not yf.Ticker(symbol).history(period="5d").empty
+    except Exception:
+        return False
+
+
+def init_watchlist() -> None:
+    """第一次載入時，從網址參數 ?wl=...&s=... 還原自選股與目前查看的股票。"""
+    if "watchlist" not in st.session_state:
+        raw = st.query_params.get("wl")
+        if raw is None:
+            wl = list(DEFAULT_WATCHLIST)
+        else:
+            wl = [normalize_symbol(s) for s in raw.split(",")]
+            wl = [s for s in dict.fromkeys(wl) if SYMBOL_RE.match(s)]
+        st.session_state.watchlist = wl
+    if "symbol_input" not in st.session_state:
+        start = normalize_symbol(st.query_params.get("s", ""))
+        st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
+
+
+def flash(kind: str, text: str) -> None:
+    st.session_state.wl_msg = (kind, text)
+
+
+def view_stock(symbol: str) -> None:
+    st.session_state.symbol_input = symbol
+
+
+def remove_stock(symbol: str) -> None:
+    if symbol in st.session_state.watchlist:
+        st.session_state.watchlist.remove(symbol)
+        flash("info", f"已將 {symbol} 從自選股移除。")
+
+
+def add_stock(raw: str | None = None) -> None:
+    from_input = raw is None
+    raw = st.session_state.get("new_symbol", "") if from_input else raw
+    if from_input:
+        st.session_state.new_symbol = ""
+    sym = normalize_symbol(raw)
+    if not sym:
+        return
+    if not SYMBOL_RE.match(sym):
+        flash("error", f"「{raw}」格式不正確，請輸入如 2603.TW、2382、6488.TWO。")
+        return
+    # 只打數字且上市查無資料時，自動改試上櫃 .TWO
+    if not has_price_data(sym) and "." not in raw and has_price_data(sym.replace(".TW", ".TWO")):
+        sym = sym.replace(".TW", ".TWO")
+    if sym in st.session_state.watchlist:
+        flash("warning", f"{sym} 已經在自選股清單中。")
+    elif not has_price_data(sym):
+        flash("error", f"查不到 {sym} 的股價資料，請確認代號是否正確。")
+    else:
+        st.session_state.watchlist.append(sym)
+        flash("success", f"已加入 {sym} {COMMON_STOCKS.get(sym, '')}")
+
+
+def trend_light(score: int) -> tuple[str, str]:
+    """多空燈號：偏多紅、偏空綠（台股習慣）。"""
+    if score >= 55:
+        return "🔴 偏多", UP_COLOR
+    if score <= 45:
+        return "🟢 偏空", DOWN_COLOR
+    return "🟡 觀望", "#f9a825"
+
+
+def stock_snapshot(symbol: str, period: str) -> dict | None:
+    try:
+        _, full = load_history(symbol, period)
+    except Exception:
+        return None
+    if full.empty or len(full) < 60:
+        return None
+    last, prev = full.iloc[-1], full.iloc[-2]
+    score, _ = score_signals(full)
+    return {
+        "close": last["Close"],
+        "pct": (last["Close"] / prev["Close"] - 1) * 100,
+        "rsi": last["RSI"],
+        "score": score,
+    }
+
+
+# =====================================================================
 # 側邊欄
 # =====================================================================
+init_watchlist()
+
 with st.sidebar:
     st.header("⚙️ 查詢設定")
-    quick = st.selectbox("常見台股", list(COMMON_STOCKS), format_func=lambda s: f"{s} {COMMON_STOCKS[s]}")
-    symbol = st.text_input("股票代號（可自行輸入，上櫃股請用 .TWO）", value=quick).strip().upper()
+    st.text_input("股票代號（可自行輸入，上櫃股請用 .TWO）", key="symbol_input")
+    symbol = normalize_symbol(st.session_state.symbol_input)
     period = st.radio("圖表區間", list(PERIODS), format_func=PERIODS.get, index=1)
+    if symbol and SYMBOL_RE.match(symbol) and symbol not in st.session_state.watchlist:
+        st.button(f"⭐ 將 {symbol} 加入自選股", on_click=add_stock, args=(symbol,), width="stretch")
+
+    st.divider()
+    st.header("⭐ 自選股管理")
+    with st.form("add_form", clear_on_submit=False, border=False):
+        a1, a2 = st.columns([3, 2], vertical_alignment="bottom")
+        a1.text_input("新增自選股", key="new_symbol", placeholder="例：2603.TW、2382")
+        a2.form_submit_button("加入清單", on_click=add_stock, width="stretch")
+    if msg := st.session_state.pop("wl_msg", None):
+        getattr(st, msg[0])(msg[1])
+
+    if not st.session_state.watchlist:
+        st.caption("清單是空的，請在上方新增股票。")
+    for sym in st.session_state.watchlist:
+        r1, r2, r3 = st.columns([3, 1.4, 1.4], vertical_alignment="center")
+        label = f"**{COMMON_STOCKS.get(sym, sym.split('.')[0])}** {sym}"
+        r1.markdown(f"▶ {label}" if sym == symbol else label)
+        r2.button("查看", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+        r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
+    st.caption("🔖 清單已同步到網址，把這個頁面加入書籤，下次打開清單就會還原。")
 
     st.divider()
     st.header("🤖 AI 設定")
@@ -437,10 +567,43 @@ with st.sidebar:
         model = st.selectbox("模型", GEMINI_MODELS, index=0)
     st.caption("資料來源：Yahoo Finance、Google News（股價約有 15–20 分鐘延遲）")
 
-if symbol and "." not in symbol:  # 只輸入數字時自動補 .TW
-    symbol = f"{symbol}.TW"
+# 同步到網址參數，加入書籤即可保存自選股與目前查看的股票
+st.query_params["wl"] = ",".join(st.session_state.watchlist)
+st.query_params["s"] = symbol
 
 st.title("📡 台股新聞波動雷達 + AI 買賣點分析")
+
+# =====================================================================
+# 自選股即時總覽看板
+# =====================================================================
+with st.expander("⭐ 我的自選股總覽看板", expanded=True):
+    wl = st.session_state.watchlist
+    if not wl:
+        st.caption("自選股清單是空的，請在左側邊欄新增。")
+    per_row = 4
+    for i in range(0, len(wl), per_row):
+        cols = st.columns(per_row)
+        for col, sym in zip(cols, wl[i:i + per_row]):
+            with col.container(border=True):
+                snap = stock_snapshot(sym, period)
+                title = f"{COMMON_STOCKS.get(sym) or load_name(sym)}"
+                st.markdown(f"**{md_escape(title)}** <span style='opacity:.6'>{sym}</span>",
+                            unsafe_allow_html=True)
+                if snap is None:
+                    st.caption("暫無資料")
+                    continue
+                pct_color = UP_COLOR if snap["pct"] > 0 else DOWN_COLOR if snap["pct"] < 0 else "#757575"
+                light, light_color = trend_light(snap["score"])
+                st.markdown(
+                    f"<div style='font-size:1.5rem;font-weight:600'>{snap['close']:,.2f}"
+                    f" <span style='font-size:1rem;color:{pct_color}'>{snap['pct']:+.2f}%</span></div>"
+                    f"<div style='font-size:13px'>RSI {snap['rsi']:.1f}｜評分 {snap['score']}｜"
+                    f"<b style='color:{light_color}'>{light}</b></div>",
+                    unsafe_allow_html=True,
+                )
+                st.button("查看分析" if sym != symbol else "分析中 ▶", key=f"board_{sym}",
+                          on_click=view_stock, args=(sym,), disabled=sym == symbol, width="stretch")
+    st.caption("燈號依趨勢評分：≥55 偏多、46–54 觀望、≤45 偏空。漲紅跌綠。")
 
 if not symbol:
     st.info("請在左側輸入股票代號。")
