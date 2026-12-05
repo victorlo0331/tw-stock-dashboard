@@ -1,5 +1,6 @@
 """台股新聞波動雷達 + AI 買賣點分析系統。"""
 
+import json
 import os
 import re
 from collections import Counter
@@ -15,6 +16,7 @@ import yfinance as yf
 from bs4 import BeautifulSoup
 from plotly.subplots import make_subplots
 
+import market_scan as ms
 import scenarios as mc
 
 # 台股習慣：上漲紅、下跌綠
@@ -38,48 +40,13 @@ COMMON_STOCKS = {
     "3711.TW": "日月光投控",
 }
 DEFAULT_WATCHLIST = ["2330.TW", "2317.TW", "2454.TW", "0050.TW"]
-
-# 潛力股雷達的預設掃描範圍：台股權值股與熱門中大型股（可在畫面上再加自訂代號）
-SCAN_UNIVERSE = {
-    # 半導體
-    "2330.TW": "台積電", "2303.TW": "聯電", "2454.TW": "聯發科", "3711.TW": "日月光投控",
-    "2379.TW": "瑞昱", "3034.TW": "聯詠", "3443.TW": "創意", "3661.TW": "世芯-KY",
-    "2408.TW": "南亞科", "2344.TW": "華邦電", "2449.TW": "京元電子", "6488.TWO": "環球晶",
-    "5347.TWO": "世界先進", "3105.TWO": "穩懋", "8299.TWO": "群聯",
-    # AI 伺服器／電腦／網通
-    "2317.TW": "鴻海", "2382.TW": "廣達", "3231.TW": "緯創", "6669.TW": "緯穎",
-    "2357.TW": "華碩", "2376.TW": "技嘉", "2377.TW": "微星", "4938.TW": "和碩",
-    "2345.TW": "智邦", "2395.TW": "研華", "3017.TW": "奇鋐", "2059.TW": "川湖",
-    "3653.TW": "健策", "3533.TW": "嘉澤",
-    # 電子零組件／光學／PCB
-    "2308.TW": "台達電", "2327.TW": "國巨", "2301.TW": "光寶科", "3008.TW": "大立光",
-    "3037.TW": "欣興", "2368.TW": "金像電", "2383.TW": "台光電",
-    # 金融
-    "2881.TW": "富邦金", "2882.TW": "國泰金", "2891.TW": "中信金", "2886.TW": "兆豐金",
-    "2884.TW": "玉山金", "2885.TW": "元大金", "2892.TW": "第一金", "2880.TW": "華南金",
-    "2883.TW": "凱基金", "5880.TW": "合庫金",
-    # 航運／傳產／電信
-    "2603.TW": "長榮", "2609.TW": "陽明", "2615.TW": "萬海", "2618.TW": "長榮航",
-    "2610.TW": "華航", "2002.TW": "中鋼", "1301.TW": "台塑", "1303.TW": "南亞",
-    "1326.TW": "台化", "6505.TW": "台塑化", "1101.TW": "台泥", "1216.TW": "統一",
-    "2207.TW": "和泰車", "2912.TW": "統一超", "2412.TW": "中華電", "3045.TW": "台灣大",
-    "4904.TW": "遠傳",
-}
-COMMON_STOCKS.update(SCAN_UNIVERSE)
-
-SCAN_STRATEGIES = {
-    "🏆 綜合潛力排行": "技術評分 40%、20 日動能 20%、量能 10%、營收成長 20%、估值 10% 加權，列出分數最高的 15 檔。",
-    "🚀 突破新高": "股價距 60 日高點 3% 以內、站上月線，且近 5 日均量大於前 20 日均量 1.2 倍。",
-    "📶 多頭排列量增": "收盤 > MA5 > MA20 > MA60 的多頭排列，且近期量能放大（量比 ≥ 1）。",
-    "🔄 超賣反彈": "RSI ≤ 35，且出現 MACD 黃金交叉或收盤站回 MA5，留意跌深反彈。",
-    "💎 成長價值": "營收年增 ≥ 20%、毛利率 ≥ 25%，且簡化 PEG（本益比 ÷ 營收成長%）≤ 1，成長性高但估值尚未過度反映。",
-}
 # 4～6 位數字（ETF 可能帶一個英文字尾，如 00631L），上市 .TW／上櫃 .TWO
 SYMBOL_RE = re.compile(r"^\d{4,6}[A-Z]?\.(TW|TWO)$")
 
 PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
+SCREEN_MODEL = "gemini-3.5-flash-lite"  # 全市場海選實證說明固定使用的模型
 
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
 KEYWORD_GROUPS = {
@@ -173,6 +140,8 @@ def load_history(symbol: str, period: str) -> tuple[pd.DataFrame, pd.DataFrame]:
 def load_name(symbol: str) -> str:
     if symbol in COMMON_STOCKS:
         return COMMON_STOCKS[symbol]
+    if symbol in market_name_map():  # 官方盤後總表的中文名稱
+        return market_name_map()[symbol]
     try:
         info = yf.Ticker(symbol).info
         return info.get("longName") or info.get("shortName") or symbol
@@ -548,17 +517,18 @@ def backend_api_key() -> str:
     return str(key or os.environ.get("GEMINI_API_KEY", "")).strip()
 
 
-def run_gemini(api_key: str, model: str, prompt: str) -> str:
+def run_gemini(api_key: str, model: str, prompt: str, system: str = SYSTEM_PROMPT,
+               json_mode: bool = False, temperature: float = 0.4) -> str:
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=api_key)
-    resp = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, temperature=0.4),
+    config = types.GenerateContentConfig(
+        system_instruction=system, temperature=temperature,
+        response_mime_type="application/json" if json_mode else None,
     )
-    return resp.text or "（AI 未回傳內容）"
+    resp = client.models.generate_content(model=model, contents=prompt, config=config)
+    return resp.text or ("{}" if json_mode else "（AI 未回傳內容）")
 
 
 # =====================================================================
@@ -665,7 +635,7 @@ def add_stock(raw: str | None = None) -> None:
         flash("error", f"查不到 {sym} 的股價資料，請確認代號是否正確。")
     else:
         st.session_state.watchlist.append(sym)
-        flash("success", f"已加入 {sym} {COMMON_STOCKS.get(sym, '')}")
+        flash("success", f"已加入 {sym} {load_name(sym)}")
 
 
 def trend_light(score: int) -> tuple[str, str]:
@@ -752,144 +722,104 @@ def stock_snapshot(symbol: str, period: str) -> dict | None:
 
 
 # =====================================================================
-# 潛力股雷達
+# 全市場潛力股海選（官方 OpenAPI）
 # =====================================================================
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_market_table() -> tuple[pd.DataFrame, list[str]]:
+    """證交所＋櫃買中心盤後總表（全部 4 碼代號，尚未過濾成交量）。"""
+    raw = ms.fetch_market_raw()
+    return ms.build_market_table(raw), raw["errors"]
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def market_name_map() -> dict[str, str]:
+    try:
+        df, _ = load_market_table()
+        return dict(zip(df["symbol"], df["name"])) if not df.empty else {}
+    except Exception:
+        return {}
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
-def download_prices(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
-    """一次批次下載多檔一年股價並算好指標。"""
-    raw = yf.download(list(symbols), period="1y", group_by="ticker", auto_adjust=False,
+def load_histories(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
+    """批次下載近 6 個月日 K（MA60 需要至少 60 根）。"""
+    if not symbols:
+        return {}
+    raw = yf.download(list(symbols), period="6mo", group_by="ticker", auto_adjust=False,
                       threads=True, progress=False)
     out = {}
     for s in symbols:
         try:
-            d = raw[s].dropna(subset=["Close"]).copy()
+            out[s] = raw[s].dropna(subset=["Close"])
         except KeyError:
             continue
-        if len(d) >= 70:
-            if d.index.tz is not None:
-                d.index = d.index.tz_localize(None)
-            out[s] = add_indicators(d)
     return out
 
 
-def scan_row(sym: str, d: pd.DataFrame, fund: dict) -> dict:
-    c, last = d["Close"], d.iloc[-1]
-    score, _ = score_signals(d)
-    ret = lambda n: (c.iloc[-1] / c.iloc[-1 - n] - 1) * 100  # noqa: E731
-    vol_ratio = d["Volume"].iloc[-5:].mean() / max(d["Volume"].iloc[-25:-5].mean(), 1)
-    high60 = d["High"].iloc[-60:].max()
-    pe, growth = fund.get("trailingPE"), fund.get("revenueGrowth")
-    peg = pe / (growth * 100) if isinstance(pe, (int, float)) and isinstance(growth, (int, float)) \
-        and pe > 0 and growth > 0 else None
-    gross = fund.get("grossMargins")
-    return {
-        "代號": sym,
-        "名稱": COMMON_STOCKS.get(sym, sym.split(".")[0]),
-        "收盤": last["Close"],
-        "漲跌幅%": ret(1),
-        "5日%": ret(5),
-        "20日%": ret(20),
-        "60日%": ret(60),
-        "RSI": last["RSI"],
-        "技術評分": score,
-        "量比": vol_ratio,
-        "距60日高%": (last["Close"] / high60 - 1) * 100,
-        "營收成長%": growth * 100 if isinstance(growth, (int, float)) else None,
-        "毛利率%": gross * 100 if isinstance(gross, (int, float)) else None,
-        "本益比": pe if isinstance(pe, (int, float)) else None,
-        "PEG": peg,
-        "多頭排列": bool(last["Close"] > last["MA5"] > last["MA20"] > last["MA60"]),
-        "站上月線": bool(last["Close"] > last["MA20"]),
-        "站上MA5": bool(last["Close"] > last["MA5"]),
-        "MACD交叉": macd_cross(d),
-    }
+def recent_news(code: str, name: str, limit: int = 3, days: int = 7) -> list[dict]:
+    """Google News RSS 近 7 天、標題含名稱或代號的前 3 則（保留 RSS 相關度排序）。"""
+    cutoff = datetime.now(timezone.utc) - pd.Timedelta(days=days)
+    out = []
+    for n in fetch_google_news(f"{name} {code} when:{days}d"):
+        if not n["published"] or n["published"] < cutoff:
+            continue
+        if name not in n["title"] and code not in n["title"]:
+            continue
+        out.append({**n, "date": pd.Timestamp(n["published"]).tz_convert(TZ).strftime("%Y-%m-%d")})
+        if len(out) >= limit:
+            break
+    return out
 
 
-def highlight_tags(r: pd.Series) -> str:
-    tags = []
-    if r["多頭排列"]:
-        tags.append("多頭排列")
-    if r["距60日高%"] >= -3:
-        tags.append("近60日新高")
-    if r["量比"] >= 1.5:
-        tags.append(f"量增{r['量比']:.1f}x")
-    if r["MACD交叉"] == "golden":
-        tags.append("MACD金叉")
-    if r["RSI"] <= 30:
-        tags.append("RSI超賣")
-    elif r["RSI"] >= 70:
-        tags.append("RSI過熱")
-    if pd.notna(r["營收成長%"]) and r["營收成長%"] >= 20:
-        tags.append(f"營收+{r['營收成長%']:.0f}%")
-    if pd.notna(r["PEG"]) and r["PEG"] <= 1:
-        tags.append(f"PEG {r['PEG']:.2f}")
-    return "、".join(tags)
-
-
-def run_scan(symbols: list[str]) -> pd.DataFrame:
-    """下載股價 → 平行抓基本面 → 計算指標與潛力分數。"""
+def run_market_screen(strategy: str, api_key: str) -> dict:
+    """全市場 → 第一階段 20 檔 → 第二階段 Top 10 → 事實包 → AI 實證說明。"""
     from concurrent.futures import ThreadPoolExecutor
 
-    progress = st.progress(0.0, text="批次下載股價中…")
-    prices = download_prices(tuple(symbols))
-    syms = list(prices)
-    funds: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for i, (s, f) in enumerate(zip(syms, pool.map(fetch_fundamentals, syms)), 1):
-            funds[s] = f
-            progress.progress(i / max(len(syms), 1), text=f"抓取基本面資料 {i}/{len(syms)}…")
-    progress.empty()
+    status = st.status("全市場海選進行中…", expanded=True)
+    status.write("① 讀取證交所＋櫃買中心盤後總表…")
+    market, errors = load_market_table()
+    if market.empty:
+        status.update(label="官方資料讀取失敗", state="error")
+        return {"error": f"無法取得官方盤後資料（{'、'.join(errors) or '未知錯誤'}），請稍後再試。"}
+    common = market[market["code"].str.match(ms.COMMON_STOCK_RE)]
+    liquid = ms.filter_common_liquid(market)
+    status.write(f"② 普通股 {len(common):,} 檔 → 日成交量 ≥ {ms.MIN_LOTS:,} 張剩 {len(liquid):,} 檔，套用策略初篩…")
+    cands, matched = ms.stage1(liquid, strategy)
 
-    df = pd.DataFrame([scan_row(s, prices[s], funds[s]) for s in syms])
-    if df.empty:
-        return df
-    pct_rank = lambda col, asc=True: (df[col].rank(pct=True, ascending=asc) * 100).fillna(50)  # noqa: E731
-    df["潛力分數"] = (
-        0.4 * df["技術評分"]
-        + 0.2 * pct_rank("20日%")
-        + 0.1 * pct_rank("量比")
-        + 0.2 * pct_rank("營收成長%")
-        + 0.1 * pct_rank("PEG", asc=False)
-    ).round(0).astype(int)
-    df["亮點"] = df.apply(highlight_tags, axis=1)
-    return df.sort_values("潛力分數", ascending=False).reset_index(drop=True)
+    status.write(f"③ 第一階段前 {ms.STAGE1_SIZE} 檔抓取近 60 日 K 線，計算均線與 RSI…")
+    primary = tuple(cands["symbol"].head(ms.STAGE1_SIZE))
+    hist = load_histories(primary)
+    top = ms.stage2(cands, hist, strategy)
+    if len(top) < ms.TOP_N:  # K 線不足時依序遞補
+        hist = {**hist, **load_histories(tuple(cands["symbol"].iloc[ms.STAGE1_SIZE:]))}
+        top = ms.stage2(cands, hist, strategy)
 
+    status.write("④ 為 Top 10 各自蒐集近 7 天新聞，建立事實包…")
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        news_list = list(pool.map(lambda r: recent_news(r[0], r[1]), zip(top["code"], top["name"])))
+    facts = [ms.fact_sheet(i, r, n) for i, ((_, r), n) in enumerate(zip(top.iterrows(), news_list), 1)]
 
-def apply_strategy(df: pd.DataFrame, strategy: str) -> pd.DataFrame:
-    if strategy == "🚀 突破新高":
-        df = df[(df["距60日高%"] >= -3) & df["站上月線"] & (df["量比"] >= 1.2)]
-    elif strategy == "📶 多頭排列量增":
-        df = df[df["多頭排列"] & (df["量比"] >= 1.0)]
-    elif strategy == "🔄 超賣反彈":
-        df = df[(df["RSI"] <= 35) & ((df["MACD交叉"] == "golden") | df["站上MA5"])]
-    elif strategy == "💎 成長價值":
-        df = df[(df["營收成長%"] >= 20) & (df["毛利率%"] >= 25) & (df["PEG"] <= 1)]
-    else:
-        df = df.head(15)
-    return df
-
-
-def build_scan_prompt(strategy: str, picks: pd.DataFrame) -> str:
-    lines = []
-    for _, r in picks.iterrows():
-        lines.append(
-            f"- {r['名稱']}（{r['代號']}）：潛力分數 {r['潛力分數']}、收盤 {r['收盤']:,.2f}、"
-            f"20日 {r['20日%']:+.1f}%、60日 {r['60日%']:+.1f}%、RSI {r['RSI']:.1f}、技術評分 {r['技術評分']}、"
-            f"量比 {r['量比']:.2f}、距60日高 {r['距60日高%']:+.1f}%、"
-            f"營收成長 {fmt_num(r['營收成長%'])}%、毛利率 {fmt_num(r['毛利率%'])}%、"
-            f"本益比 {fmt_num(r['本益比'])}、PEG {fmt_num(r['PEG'])}｜亮點：{r['亮點'] or '無'}"
-        )
-    return f"""以下是台股潛力股雷達依「{strategy}」策略篩出的前 {len(picks)} 檔股票與量化數據：
-{chr(10).join(lines)}
-
-請用繁體中文、條列式輸出：
-## 1. 逐檔潛力解讀
-每檔一個小標題，說明：潛力邏輯（技術面 + 基本面 + 所屬產業的一般性趨勢）、主要風險、可觀察的進場條件（引用數據，例如回測月線、突破前高）。
-## 2. 橫向比較
-哪 1～2 檔的「趨勢 × 成長 × 估值」最均衡？哪些屬於短線過熱或基本面支撐不足？
-## 3. 操作提醒
-分批布局、停損紀律與產業集中度風險。
-"""
+    ai, ai_error = {}, None
+    if api_key and facts:
+        status.write(f"⑤ Gemini（{SCREEN_MODEL}）依事實包撰寫實證說明…")
+        try:
+            data = json.loads(run_gemini(api_key, SCREEN_MODEL, ms.build_screen_prompt(strategy, facts),
+                                         system=ms.SCREEN_SYSTEM_PROMPT, json_mode=True, temperature=0.2))
+            ai = {str(s.get("code", "")).strip(): s for s in data.get("stocks", [])}
+        except Exception as e:  # noqa: BLE001
+            ai_error = f"{type(e).__name__}: {e}"
+    status.update(label=f"海選完成：選出 {len(facts)} 檔", state="complete", expanded=False)
+    return {
+        "strategy": strategy,
+        "date": str(liquid["date"].dropna().max()) if not liquid.empty else "",
+        "funnel": [len(market), len(common), len(liquid), matched, len(primary), len(facts)],
+        "stage1": cands.head(ms.STAGE1_SIZE),
+        "facts": facts,
+        "ai": ai,
+        "ai_error": ai_error,
+        "errors": errors,
+        "time": pd.Timestamp.now(tz=TZ).strftime("%m/%d %H:%M"),
+    }
 
 
 # =====================================================================
@@ -918,7 +848,7 @@ with st.sidebar:
         st.caption("清單是空的，請在上方新增股票。")
     for sym in st.session_state.watchlist:
         r1, r2, r3 = st.columns([3, 1.4, 1.4], vertical_alignment="center")
-        label = f"**{COMMON_STOCKS.get(sym, sym.split('.')[0])}** {sym}"
+        label = f"**{load_name(sym)}** {sym}"
         r1.markdown(f"▶ {label}" if sym == symbol else label)
         r2.button("查看", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
         r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
@@ -963,7 +893,7 @@ with st.expander("⭐ 我的自選股總覽看板", expanded=True):
         for col, sym in zip(cols, wl[i:i + per_row]):
             with col.container(border=True):
                 snap = stock_snapshot(sym, period)
-                title = f"{COMMON_STOCKS.get(sym) or load_name(sym)}"
+                title = load_name(sym)
                 st.markdown(f"**{md_escape(title)}** <span style='opacity:.6'>{sym}</span>",
                             unsafe_allow_html=True)
                 if snap is None:
@@ -1209,95 +1139,134 @@ with tab_long:
     )
 
 # =====================================================================
-# 潛力股雷達
+# 全市場潛力股海選 Top 10
 # =====================================================================
-with tab_scan:
-    st.subheader("🔍 潛力股雷達")
-    st.caption(f"預設掃描 {len(SCAN_UNIVERSE)} 檔台股權值股與熱門中大型股，"
-               "綜合技術面、動能、量能、營收成長與估值找出潛力股。")
+def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: str | None) -> None:
+    sym = f"{fact['代號']}{'.TW' if fact['市場'] == '上市' else '.TWO'}"
+    pct = fact["漲跌幅%"] or 0
+    c = UP_COLOR if pct > 0 else DOWN_COLOR if pct < 0 else "#757575"
+    with st.container(border=True):
+        h1, h2 = st.columns([3, 1], vertical_alignment="center")
+        h1.markdown(
+            f"<span style='font-size:1.6rem;font-weight:700'>#{fact['排名']}</span>　"
+            f"<span style='font-size:1.25rem;font-weight:600'>{fact['名稱']} {fact['代號']}</span>"
+            f"<span style='opacity:.6'>　{fact['市場']}</span>",
+            unsafe_allow_html=True,
+        )
+        h2.markdown(f"<div style='text-align:right'>綜合分數 <b style='font-size:1.3rem'>{fact['綜合分數']}</b></div>",
+                    unsafe_allow_html=True)
 
-    o1, o2 = st.columns([1, 1])
-    include_wl = o1.checkbox("一併掃描我的自選股", value=True)
-    extra_raw = o2.text_input("額外加入代號（逗號或空白分隔）", placeholder="例：2603、6488.TWO、3529")
-    extra = [normalize_symbol(s) for s in re.split(r"[,\s，、]+", extra_raw) if s.strip()]
-    bad = [s for s in extra if not SYMBOL_RE.match(s)]
-    if bad:
-        st.warning(f"以下代號格式不正確，已略過：{'、'.join(bad)}")
-    universe = list(dict.fromkeys(
-        list(SCAN_UNIVERSE)
-        + (st.session_state.watchlist if include_wl else [])
-        + [s for s in extra if SYMBOL_RE.match(s)]
-    ))
+        st.markdown(
+            f"<div style='font-size:1.35rem;font-weight:600'>{fact['收盤價']:,.2f} "
+            f"<span style='color:{c};font-size:1rem'>{'▲' if pct > 0 else '▼' if pct < 0 else '－'} "
+            f"{abs(fact['漲跌'] or 0):,.2f}（{pct:+.2f}%）</span></div>",
+            unsafe_allow_html=True,
+        )
+        v = lambda x, fmt="{:,.2f}": "—" if x is None else fmt.format(x)  # noqa: E731
+        st.markdown(
+            f"成交 **{fact['成交張數']:,}** 張｜本益比 **{v(fact['本益比'])}**｜殖利率 **{v(fact['殖利率%'])}%**｜"
+            f"RSI **{v(fact['RSI14'], '{:.1f}')}**｜量比 **{v(fact['量比_今日對20日均量'])}**  \n"
+            f"MA5 {v(fact['MA5'])}｜MA20 {v(fact['MA20'])}｜MA60 {v(fact['MA60'])}｜近 20 日 {v(fact['近20日漲跌幅%'], '{:+.2f}')}%"
+        )
+        st.markdown(" ".join(
+            f":{'red' if '站上' in t or '多頭' in t else 'green'}-badge[{t}]" for t in fact["均線位置"]
+        ) + f"　:gray-badge[初篩 {fact['第一階段分數']}] :gray-badge[技術 {fact['第二階段技術分數']}]")
 
-    if st.button(f"🔍 開始掃描（{len(universe)} 檔）", type="primary"):
-        with st.spinner("掃描中，第一次約需 20–60 秒（之後 30 分鐘內有快取）…"):
-            st.session_state["scan"] = {
-                "df": run_scan(universe),
-                "time": pd.Timestamp.now(tz=TZ).strftime("%m/%d %H:%M"),
-            }
-
-    scan = st.session_state.get("scan")
-    if not scan:
-        st.info("按下「開始掃描」產生潛力股排行。")
-    elif scan["df"].empty:
-        st.error("掃描失敗或查無資料，請稍後再試。")
-    else:
-        all_df = scan["df"]
-        strategy = st.radio("選股策略", list(SCAN_STRATEGIES), horizontal=True)
-        st.caption(f"📐 {SCAN_STRATEGIES[strategy]}　｜　掃描時間 {scan['time']}，共 {len(all_df)} 檔有效資料")
-        picks = apply_strategy(all_df, strategy)
-
-        if picks.empty:
-            st.warning("目前沒有符合這個策略的股票，換個策略看看。")
+        st.markdown("**🤖 AI 實證潛力說明**")
+        if ai_item:
+            points = ms.enforce_no_news([str(p) for p in ai_item.get("points", [])], fact)
+            risk = str(ai_item.get("risk", "")).strip()
+            body = "\n".join(f"- {md_escape_keep(p)}" for p in points)
+            if risk:
+                body += f"\n- ⚠️ **風險**：{md_escape_keep(risk)}"
+            st.markdown(body)
+            issues = ms.verify_explanation("\n".join(points + ([risk] if risk else [])), fact)
+            if issues:
+                st.warning("實證檢查發現可疑內容，請以原始數據與新聞為準：\n\n" + "\n".join(f"- {i}" for i in issues))
+            else:
+                st.caption("✅ 實證檢查通過：說明中的數字都能在事實包中找到，引用的新聞都對應得到原始連結。")
+        elif not has_key:
+            st.caption("填入 Gemini API Key 後重新海選，即可產生 AI 實證說明。下方為程式整理的原始事實。")
+            if not fact["近7日新聞"]:
+                st.markdown(f"- {ms.NO_NEWS_SENTENCE}。")
         else:
-            show_cols = ["名稱", "代號", "潛力分數", "收盤", "漲跌幅%", "20日%", "RSI",
-                         "量比", "營收成長%", "本益比", "PEG", "亮點"]
-            pct_color = lambda v: (f"color:{UP_COLOR}" if v > 0 else f"color:{DOWN_COLOR}" if v < 0 else "") \
-                if pd.notna(v) else ""  # noqa: E731
-            styled = picks[show_cols].style.map(pct_color, subset=["漲跌幅%", "20日%"])
+            st.caption(f"AI 未回傳此檔的說明{'（' + ai_error[:120] + '）' if ai_error else ''}。")
+
+        st.markdown("**📰 原始新聞依據連結**")
+        if fact["近7日新聞"]:
+            for n in fact["近7日新聞"]:
+                st.markdown(f"- [{md_escape(n['標題'])}]({n['連結']})　<span style='opacity:.6;font-size:13px'>"
+                            f"{n['媒體']}｜{n['日期']}</span>", unsafe_allow_html=True)
+        else:
+            st.caption("近 7 天 Google News 查無標題含此股票名稱或代號的新聞。")
+
+        b1, b2 = st.columns(2)
+        in_wl = sym in st.session_state.watchlist
+        b1.button("✅ 已在自選股" if in_wl else "➕ 加入我的自選股", key=f"pick_add_{sym}",
+                  on_click=add_stock, args=(sym,), disabled=in_wl, width="stretch")
+        b2.button("📈 查看完整分析", key=f"pick_view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+
+
+def md_escape_keep(text: str) -> str:
+    """AI 文字可能含 $ 或 *，跳脫後再顯示（保留《》與【】）。"""
+    return text.replace("$", r"\$").replace("*", r"\*")
+
+
+with tab_scan:
+    st.subheader("🔍 台股全市場動態海選 Top 10 潛力股")
+    st.caption("資料來源：證交所 OpenAPI（STOCK_DAY_ALL、BWIBBU_ALL）＋櫃買中心 OpenAPI 每日盤後總表，"
+               f"只保留純 4 碼普通股、日成交量 ≥ {ms.MIN_LOTS:,} 張；AI 說明受防幻覺規則約束並經程式二次查核。")
+    strategy = st.radio("選股策略", list(ms.STRATEGIES), horizontal=True, key="screen_strategy")
+    st.caption(f"📐 {ms.STRATEGIES[strategy]}　第二階段：均線位置 50 分＋RSI 20 分＋量能 15 分＋策略專屬 15 分；"
+               "綜合分數 = 初篩 30% ＋ 技術 70%。")
+
+    if st.button("🔍 開始全市場海選", type="primary"):
+        st.session_state["screen"] = run_market_screen(strategy, api_key)
+
+    screen = st.session_state.get("screen")
+    if not screen:
+        st.info("按下「開始全市場海選」，從上市＋上櫃約 1,800 檔普通股中選出剛好 10 檔潛力股。"
+                "第一次約需 30–60 秒（官方資料快取 1 小時）。")
+    elif screen.get("error"):
+        st.error(screen["error"])
+    else:
+        if screen["strategy"] != strategy:
+            st.warning(f"目前顯示的是「{screen['strategy']}」的結果，切換策略後請重新按「開始全市場海選」。")
+        total, common, liquid, matched, stage1_n, final_n = screen["funnel"]
+        f1, f2, f3, f4, f5 = st.columns(5)
+        f1.metric("官方總表 4 碼代號", f"{total:,}")
+        f2.metric("普通股", f"{common:,}")
+        f3.metric(f"成交 ≥ {ms.MIN_LOTS:,} 張", f"{liquid:,}")
+        f4.metric("符合策略條件", f"{matched:,}")
+        f5.metric("初篩 → 最終", f"{stage1_n} → {final_n}")
+        st.caption(f"官方資料日期 {screen['date']}｜海選時間 {screen['time']}"
+                   + (f"｜⚠️ 部分資料源失敗：{'、'.join(screen['errors'])}" if screen["errors"] else ""))
+        if matched < ms.STAGE1_SIZE:
+            st.caption(f"ℹ️ 符合策略條件只有 {matched} 檔，其餘候選依同一公式從成交量達標的股票中遞補。")
+        if final_n < ms.TOP_N:
+            st.warning(f"可取得完整 60 日 K 線的股票只有 {final_n} 檔，無法湊滿 {ms.TOP_N} 檔。")
+        if screen["ai_error"]:
+            st.error(f"AI 說明產生失敗：{screen['ai_error'][:300]}")
+
+        with st.expander(f"📋 第一階段 {ms.STAGE1_SIZE} 檔候選名單"):
+            s1 = screen["stage1"][["code", "name", "market", "close", "pct", "lots", "pe", "yield", "s1", "meets"]]
             st.dataframe(
-                styled, hide_index=True, width="stretch",
-                column_config={
-                    "潛力分數": st.column_config.ProgressColumn("潛力分數", min_value=0, max_value=100, format="%d"),
-                    "收盤": st.column_config.NumberColumn(format="%.2f"),
-                    "漲跌幅%": st.column_config.NumberColumn(format="%+.2f%%"),
-                    "20日%": st.column_config.NumberColumn(format="%+.1f%%"),
-                    "RSI": st.column_config.NumberColumn(format="%.1f"),
-                    "量比": st.column_config.NumberColumn(format="%.2f"),
-                    "營收成長%": st.column_config.NumberColumn(format="%+.1f%%"),
-                    "本益比": st.column_config.NumberColumn(format="%.1f"),
-                    "PEG": st.column_config.NumberColumn(format="%.2f"),
-                    "亮點": st.column_config.TextColumn(width="large"),
-                },
+                s1.rename(columns={"code": "代號", "name": "名稱", "market": "市場", "close": "收盤", "pct": "漲跌幅%",
+                                   "lots": "成交張數", "pe": "本益比", "yield": "殖利率%", "s1": "初篩分數",
+                                   "meets": "符合條件"}),
+                hide_index=True, width="stretch",
+                column_config={"漲跌幅%": st.column_config.NumberColumn(format="%+.2f"),
+                               "成交張數": st.column_config.NumberColumn(format="%d")},
             )
 
-            p1, p2, p3 = st.columns([2, 1, 1], vertical_alignment="bottom")
-            pick = p1.selectbox("選一檔進一步動作", picks["代號"].tolist(),
-                                format_func=lambda s: f"{COMMON_STOCKS.get(s, s)} {s}")
-            p2.button("📈 查看完整分析", on_click=view_stock, args=(pick,), width="stretch")
-            p3.button("⭐ 加入自選股", on_click=add_stock, args=(pick,), width="stretch",
-                      disabled=pick in st.session_state.watchlist)
+        for i in range(0, len(screen["facts"]), 2):
+            cols = st.columns(2)
+            for col, fact in zip(cols, screen["facts"][i:i + 2]):
+                with col:
+                    render_pick_card(fact, screen["ai"].get(fact["代號"]), bool(api_key), screen["ai_error"])
 
-            st.markdown("##### 🤖 AI 潛力股解讀")
-            top = picks.head(5)
-            scan_ai_key = (strategy, scan["time"])
-            if not api_key:
-                st.caption("填入 Gemini API Key 後，可讓 AI 解讀前 5 檔的潛力邏輯與風險。")
-            elif st.button(f"🤖 AI 解讀前 {len(top)} 檔潛力股"):
-                with st.spinner(f"Gemini（{model}）分析中，約需 20–60 秒…"):
-                    try:
-                        st.session_state["scan_ai"] = {
-                            "key": scan_ai_key,
-                            "text": run_gemini(api_key, model, build_scan_prompt(strategy, top)),
-                        }
-                    except Exception as e:
-                        st.error(f"AI 分析失敗：{e}")
-            scan_ai = st.session_state.get("scan_ai")
-            if scan_ai and scan_ai["key"] == scan_ai_key:
-                with st.container(border=True):
-                    st.markdown(scan_ai["text"].replace("$", r"\$"))
-
-        st.caption("⚠️ 潛力分數為量化規則計算，基本面資料來自 Yahoo Finance，可能有缺漏或延遲；僅供研究參考。")
+        st.caption("⚠️ 量化分數與 AI 說明皆依官方盤後資料與公開新聞標題產生，可能有延遲或遺漏；"
+                   "本網站數據與 AI 分析僅供研究參考，不構成任何投資建議。")
 
 # =====================================================================
 # 未來走勢模擬與全劇本推演
