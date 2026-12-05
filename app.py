@@ -1,14 +1,23 @@
-﻿"""台股分析儀表板：K 線、均線、成交量與 RSI。"""
+﻿"""台股新聞波動雷達 + AI 買賣點分析系統。"""
 
+import os
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import feedparser
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
+from bs4 import BeautifulSoup
 from plotly.subplots import make_subplots
 
 # 台股習慣：上漲紅、下跌綠
 UP_COLOR = "#e53935"
 DOWN_COLOR = "#2e7d32"
+TZ = "Asia/Taipei"
 
 COMMON_STOCKS = {
     "2330.TW": "台積電",
@@ -19,24 +28,42 @@ COMMON_STOCKS = {
 
 PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
-st.set_page_config(page_title="台股分析儀表板", page_icon="📈", layout="wide")
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-pro"]
+
+# 波動關鍵字：分類 → (徽章顏色, 關鍵字)
+KEYWORD_GROUPS = {
+    "營運財報": ("orange", ["法說會", "營收", "財報", "獲利", "EPS", "毛利率", "擴產", "訂單",
+                          "砍單", "庫存", "漲價", "減產", "展望", "earnings", "guidance"]),
+    "法人籌碼": ("violet", ["外資", "投信", "自營商", "目標價", "調升", "調降", "評等",
+                          "upgrade", "downgrade"]),
+    "股利": ("green", ["股利", "除息", "除權", "配息", "殖利率", "dividend"]),
+    "總經政策": ("blue", ["降息", "升息", "聯準會", "Fed", "通膨", "關稅", "匯率", "制裁",
+                         "出口管制", "tariff"]),
+}
+
+SYSTEM_PROMPT = (
+    "你是一位嚴謹的台股研究分析師。只根據使用者提供的新聞標題、事件日期與技術指標進行分析，"
+    "不要捏造未提供的數據或新聞內容；資訊不足時請直接說明。全程使用繁體中文，以條列式輸出，"
+    "並在結尾提醒內容僅供研究參考，不構成投資建議。"
+)
+
+st.set_page_config(page_title="台股新聞波動雷達 + AI 買賣點分析", page_icon="📡", layout="wide")
 
 
+# =====================================================================
+# 資料取得
+# =====================================================================
 @st.cache_data(ttl=600, show_spinner=False)
-def load_history(symbol: str, period: str) -> pd.DataFrame:
-    # 多抓一段資料，讓 MA20 / RSI 在區間起點就有值
-    extra = {"3mo": "6mo", "6mo": "1y", "1y": "2y"}[period]
-    df = yf.Ticker(symbol).history(period=extra, auto_adjust=False)
+def load_history(symbol: str, period: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """回傳 (顯示區間資料, 完整資料)。多抓 2 年讓 MA60 / MACD 在區間起點就有值。"""
+    df = yf.Ticker(symbol).history(period="2y", auto_adjust=False)
     if df.empty:
-        return df
+        return df, df
     df.index = df.index.tz_localize(None)
-    df["MA5"] = df["Close"].rolling(5).mean()
-    df["MA20"] = df["Close"].rolling(20).mean()
-    df["RSI"] = compute_rsi(df["Close"], 14)
-
+    df = add_indicators(df)
     months = {"3mo": 3, "6mo": 6, "1y": 12}[period]
     start = df.index[-1] - pd.DateOffset(months=months)
-    return df[df.index >= start]
+    return df[df.index >= start], df
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -50,139 +77,545 @@ def load_name(symbol: str) -> str:
         return symbol
 
 
+def clean_text(text: str) -> str:
+    """去除 HTML 標籤與多餘空白。"""
+    return " ".join(BeautifulSoup(text or "", "html.parser").get_text(" ").split())
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_google_news(query: str, limit: int = 20) -> list[dict]:
+    url = f"https://news.google.com/rss/search?q={quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    try:
+        feed = feedparser.parse(url)
+    except Exception:
+        return []
+    items = []
+    for e in feed.entries[:limit]:
+        published = None
+        if getattr(e, "published_parsed", None):
+            published = datetime(*e.published_parsed[:6], tzinfo=timezone.utc)
+        source = (e.get("source") or {}).get("title") or "Google News"
+        title = clean_text(e.get("title", ""))
+        # Google News 標題尾端會附上「 - 來源」
+        if title.endswith(f" - {source}"):
+            title = title[: -len(source) - 3]
+        items.append({"title": title, "link": e.get("link"), "published": published, "source": source})
+    return items
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_yf_news(symbol: str) -> list[dict]:
+    try:
+        raw = yf.Ticker(symbol).news or []
+    except Exception:
+        return []
+    items = []
+    for n in raw:
+        c = n.get("content") or n  # 新版格式包在 content 底下
+        title = clean_text(c.get("title", ""))
+        link = ((c.get("canonicalUrl") or {}).get("url")
+                or (c.get("clickThroughUrl") or {}).get("url")
+                or c.get("link"))
+        published = None
+        try:
+            if c.get("pubDate"):
+                published = pd.Timestamp(c["pubDate"]).to_pydatetime()
+            elif c.get("providerPublishTime"):
+                published = datetime.fromtimestamp(c["providerPublishTime"], tz=timezone.utc)
+        except Exception:
+            pass
+        provider = c.get("provider")
+        source = (provider.get("displayName") if isinstance(provider, dict) else None) \
+            or c.get("publisher") or "Yahoo Finance"
+        if title and link:
+            items.append({"title": title, "link": link, "published": published, "source": source})
+    return items
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_events(symbol: str) -> list[tuple[str, str]]:
+    """近期除權息 / 財報日期（yfinance calendar + 配息紀錄）。"""
+    t = yf.Ticker(symbol)
+    events = []
+    try:
+        cal = t.calendar
+        if isinstance(cal, pd.DataFrame):
+            cal = cal.iloc[:, 0].to_dict() if not cal.empty else {}
+    except Exception:
+        cal = {}
+    labels = {
+        "Earnings Date": "財報／法說預估日",
+        "Ex-Dividend Date": "除權息日",
+        "Dividend Date": "股利發放日",
+    }
+    for key, label in labels.items():
+        value = (cal or {}).get(key)
+        if value is None:
+            continue
+        values = value if isinstance(value, (list, tuple)) else [value]
+        dates = []
+        for v in values:
+            try:
+                dates.append(pd.Timestamp(v).strftime("%Y-%m-%d"))
+            except Exception:
+                pass
+        if dates:
+            events.append((label, " ~ ".join(dates)))
+    try:
+        div = t.dividends
+        if not div.empty:
+            events.append(("最近一次配息", f"{div.index[-1]:%Y-%m-%d}，每股 {div.iloc[-1]:.2f} 元"))
+    except Exception:
+        pass
+    return events
+
+
+def find_keywords(text: str) -> list[tuple[str, str]]:
+    """回傳 [(關鍵字, 分類)]。英文關鍵字不分大小寫並比對完整單字。"""
+    found = []
+    for group, (_, words) in KEYWORD_GROUPS.items():
+        for w in words:
+            if w.isascii():
+                if re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE):
+                    found.append((w, group))
+            elif w in text:
+                found.append((w, group))
+    return found
+
+
+def collect_news(symbol: str, name: str, limit: int = 10) -> list[dict]:
+    code = symbol.split(".")[0]
+    query = f"{name} {code}" if name != symbol else code
+    google = fetch_google_news(f"{query} when:7d")
+    if len(google) < 5:  # 一週內新聞太少就放寬
+        google = fetch_google_news(query)
+    items = google + fetch_yf_news(symbol)
+
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    items.sort(key=lambda x: x["published"] or oldest, reverse=True)
+    seen, out = set(), []
+    for it in items:
+        key = re.sub(r"\W", "", it["title"])[:30]
+        if not it["title"] or key in seen:
+            continue
+        seen.add(key)
+        out.append({**it, "keywords": find_keywords(it["title"])})
+        if len(out) >= limit:
+            break
+    return out
+
+
+# =====================================================================
+# 技術指標與訊號
+# =====================================================================
 def compute_rsi(close: pd.Series, window: int = 14) -> pd.Series:
     """Wilder 平滑法計算 RSI。"""
     delta = close.diff()
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-    avg_gain = gain.ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
-    rs = avg_gain / avg_loss
-    return 100 - 100 / (1 + rs)
+    avg_gain = delta.clip(lower=0).ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
+    avg_loss = (-delta.clip(upper=0)).ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
+    return 100 - 100 / (1 + avg_gain / avg_loss)
 
 
-# ---------- 側邊欄 ----------
+def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
+    c = df["Close"]
+    for n in (5, 20, 60):
+        df[f"MA{n}"] = c.rolling(n).mean()
+    df["RSI"] = compute_rsi(c, 14)
+    df["DIF"] = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    df["DEA"] = df["DIF"].ewm(span=9, adjust=False).mean()
+    df["HIST"] = df["DIF"] - df["DEA"]
+    return df
+
+
+def macd_cross(df: pd.DataFrame, lookback: int = 3) -> str | None:
+    """近 lookback 日內是否出現黃金交叉 / 死亡交叉。"""
+    diff = df["HIST"].iloc[-(lookback + 1):]
+    for prev, cur in zip(diff.iloc[::-1].iloc[1:], diff.iloc[::-1]):
+        if prev <= 0 < cur:
+            return "golden"
+        if prev >= 0 > cur:
+            return "dead"
+    return None
+
+
+def score_signals(df: pd.DataFrame) -> tuple[int, list[tuple[str, str, int]]]:
+    last = df.iloc[-1]
+    close, ma5, ma20, ma60, rsi = last["Close"], last["MA5"], last["MA20"], last["MA60"], last["RSI"]
+    factors: list[tuple[str, str, int]] = []
+
+    if close > ma5 > ma20 > ma60:
+        factors.append(("均線排列", "多頭排列（價 > MA5 > MA20 > MA60）", 20))
+    elif close < ma5 < ma20 < ma60:
+        factors.append(("均線排列", "空頭排列（價 < MA5 < MA20 < MA60）", -20))
+    else:
+        factors.append(("均線排列", "均線糾結，無明確排列", 0))
+
+    factors.append(("股價 vs MA20", "站上月線" if close > ma20 else "跌破月線", 10 if close > ma20 else -10))
+    factors.append(("MA20 vs MA60", "月線在季線之上" if ma20 > ma60 else "月線在季線之下",
+                    5 if ma20 > ma60 else -5))
+
+    if rsi >= 70:
+        factors.append(("RSI(14)", f"{rsi:.1f}，超買過熱", -5))
+    elif rsi >= 50:
+        factors.append(("RSI(14)", f"{rsi:.1f}，多方偏強", 10))
+    elif rsi > 30:
+        factors.append(("RSI(14)", f"{rsi:.1f}，空方偏強", -10))
+    else:
+        factors.append(("RSI(14)", f"{rsi:.1f}，超賣，留意反彈", 5))
+
+    cross = macd_cross(df)
+    if cross == "golden":
+        factors.append(("MACD 交叉", "近 3 日黃金交叉", 10))
+    elif cross == "dead":
+        factors.append(("MACD 交叉", "近 3 日死亡交叉", -10))
+    elif last["HIST"] > 0:
+        factors.append(("MACD 交叉", "DIF 位於訊號線之上", 5))
+    else:
+        factors.append(("MACD 交叉", "DIF 位於訊號線之下", -5))
+
+    factors.append(("MACD 零軸", "DIF 在零軸之上" if last["DIF"] > 0 else "DIF 在零軸之下",
+                    5 if last["DIF"] > 0 else -5))
+
+    score = int(max(0, min(100, 50 + sum(f[2] for f in factors))))
+    return score, factors
+
+
+def score_label(score: int) -> tuple[str, str]:
+    if score >= 70:
+        return "偏多", UP_COLOR
+    if score >= 55:
+        return "中性偏多", "#ef6c00"
+    if score > 45:
+        return "盤整", "#757575"
+    if score > 30:
+        return "中性偏空", "#558b2f"
+    return "偏空", DOWN_COLOR
+
+
+def trade_points(df: pd.DataFrame, support: float, resistance: float) -> tuple[list[str], list[str]]:
+    last = df.iloc[-1]
+    close, ma20, ma60, rsi = last["Close"], last["MA20"], last["MA60"], last["RSI"]
+    cross = macd_cross(df)
+    buys, risks = [], []
+
+    buys.append(f"**回測支撐**：回落至 20 日支撐 **{support:,.2f}** 附近且止跌（量縮、下影線），可列為低接觀察區。")
+    if close > ma20:
+        buys.append(f"**月線守穩**：目前站上 MA20（**{ma20:,.2f}**），回測不破可視為多方延續。")
+    else:
+        buys.append(f"**站回月線**：若帶量站回 MA20（**{ma20:,.2f}**）之上，可視為轉強訊號。")
+    buys.append(f"**突破壓力**：帶量突破 20 日壓力 **{resistance:,.2f}**，為波段轉強確認點。")
+    if cross == "golden":
+        buys.append("**MACD 黃金交叉**：近 3 日 DIF 上穿訊號線，短線動能翻多。")
+    if rsi <= 30:
+        buys.append(f"**RSI 超賣**：RSI {rsi:.1f} 已進入超賣區，留意止跌反彈訊號。")
+
+    stop = support * 0.97
+    risks.append(f"**停損參考**：收盤跌破 20 日支撐 **{support:,.2f}**，停損可設約 **{stop:,.2f}**"
+                 f"（距現價 {(stop / close - 1) * 100:.1f}%）。")
+    risks.append(f"**壓力區**：接近 **{resistance:,.2f}** 卻量縮無法突破，留意短線獲利了結賣壓。")
+    if rsi >= 70:
+        risks.append(f"**RSI 過熱**：RSI {rsi:.1f} 高於 70，追高風險升高，可分批減碼。")
+    if cross == "dead":
+        risks.append("**MACD 死亡交叉**：近 3 日 DIF 下穿訊號線，短線動能轉弱。")
+    if close < ma20:
+        risks.append(f"**月線反壓**：股價在 MA20（**{ma20:,.2f}**）之下，反彈至月線附近易遇賣壓。")
+    if ma20 < ma60:
+        risks.append(f"**中期趨勢偏弱**：月線低於季線 MA60（**{ma60:,.2f}**），波段操作宜保守。")
+    return buys, risks
+
+
+# =====================================================================
+# AI 分析
+# =====================================================================
+def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
+                 score, label, factors, events, news) -> str:
+    last = df.iloc[-1]
+    factor_lines = "\n".join(f"- {n}：{s}（{p:+d} 分）" for n, s, p in factors)
+    event_lines = "\n".join(f"- {k}：{v}" for k, v in events) or "- 無公布資料"
+    news_lines = "\n".join(
+        f"{i}. {fmt_time(n['published'])}｜{n['source']}｜{n['title']}"
+        f"｜關鍵字：{'、'.join(k for k, _ in n['keywords']) or '無'}"
+        for i, n in enumerate(news, 1)
+    ) or "（未取得新聞）"
+    return f"""股票：{name}（{symbol}）
+資料日期：{df.index[-1]:%Y-%m-%d}
+最新收盤：{last['Close']:,.2f}，單日漲跌：{change:+,.2f}（{pct:+.2f}%）
+
+【技術指標】
+- MA5={last['MA5']:,.2f}、MA20={last['MA20']:,.2f}、MA60={last['MA60']:,.2f}
+- RSI(14)={last['RSI']:.1f}
+- MACD：DIF={last['DIF']:.2f}、訊號線={last['DEA']:.2f}、柱狀體={last['HIST']:.2f}
+- 近 20 日支撐={support:,.2f}、壓力={resistance:,.2f}
+- 量比（今日量 / 20 日均量）={vol_ratio:.2f}
+- 系統趨勢評分：{score}/100（{label}）
+{factor_lines}
+
+【近期事件】
+{event_lines}
+
+【最新新聞標題】（時間｜來源｜標題｜波動關鍵字）
+{news_lines}
+
+請依下列格式輸出，具體價位請引用上方支撐、壓力與均線數值：
+## 1. 近期可能造成股價劇烈波動的關鍵因素
+## 2. 消息面與技術面是否一致
+## 3. 買賣點觀察策略
+### 短線（數日～2 週）
+### 波段（1～3 個月）
+### 風險提示
+"""
+
+
+def run_gemini(api_key: str, model: str, prompt: str) -> str:
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    resp = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, temperature=0.4),
+    )
+    return resp.text or "（AI 未回傳內容）"
+
+
+# =====================================================================
+# 小工具
+# =====================================================================
+def fmt_time(dt: datetime | None) -> str:
+    if dt is None:
+        return "時間不明"
+    return pd.Timestamp(dt).tz_convert(TZ).strftime("%m/%d %H:%M")
+
+
+def md_escape(text: str) -> str:
+    for ch, rep in (("[", "［"), ("]", "］"), ("$", r"\$"), ("*", r"\*"), ("_", r"\_")):
+        text = text.replace(ch, rep)
+    return text
+
+
+def big_number(label: str, value: str, color: str) -> str:
+    return (f"<div style='font-size:14px;opacity:.7'>{label}</div>"
+            f"<div style='font-size:2rem;color:{color};font-weight:600'>{value}</div>")
+
+
+# =====================================================================
+# 側邊欄
+# =====================================================================
 with st.sidebar:
     st.header("⚙️ 查詢設定")
-    quick = st.selectbox(
-        "常見台股",
-        list(COMMON_STOCKS.keys()),
-        format_func=lambda s: f"{s} {COMMON_STOCKS[s]}",
-    )
-    symbol = st.text_input(
-        "股票代號（可自行輸入，上櫃股請用 .TWO）", value=quick
-    ).strip().upper()
-    period = st.radio(
-        "時間區間", list(PERIODS.keys()), format_func=PERIODS.get, index=1
-    )
-    st.caption("資料來源：Yahoo Finance（約有 15–20 分鐘延遲）")
+    quick = st.selectbox("常見台股", list(COMMON_STOCKS), format_func=lambda s: f"{s} {COMMON_STOCKS[s]}")
+    symbol = st.text_input("股票代號（可自行輸入，上櫃股請用 .TWO）", value=quick).strip().upper()
+    period = st.radio("圖表區間", list(PERIODS), format_func=PERIODS.get, index=1)
 
-# 只輸入數字時自動補 .TW
-if symbol and "." not in symbol:
+    st.divider()
+    st.header("🤖 AI 設定")
+    api_key = st.text_input(
+        "Gemini API Key", type="password", value=os.environ.get("GEMINI_API_KEY", ""),
+        help="到 https://aistudio.google.com/apikey 免費申請。金鑰只在這次瀏覽工作階段使用，不會被儲存。",
+    )
+    with st.expander("進階：選擇 Gemini 模型"):
+        model = st.selectbox("模型", GEMINI_MODELS, index=0)
+    if not api_key:
+        st.info("目前顯示「量化技術面買賣點分析」。\n\n填入免費 Gemini API Key，可解鎖「AI 新聞與買賣點綜合解讀」。")
+    st.caption("資料來源：Yahoo Finance、Google News（股價約有 15–20 分鐘延遲）")
+
+if symbol and "." not in symbol:  # 只輸入數字時自動補 .TW
     symbol = f"{symbol}.TW"
 
-st.title("📈 台股分析儀表板")
+st.title("📡 台股新聞波動雷達 + AI 買賣點分析")
 
 if not symbol:
     st.info("請在左側輸入股票代號。")
     st.stop()
 
-with st.spinner("載入資料中…"):
-    df = load_history(symbol, period)
+with st.spinner("載入股價資料中…"):
+    df, full = load_history(symbol, period)
 
-if df.empty or len(df) < 2:
-    st.error(f"找不到 {symbol} 的資料，請確認代號是否正確（例如 2330.TW、6488.TWO）。")
+if df.empty or len(full) < 60:
+    st.error(f"找不到 {symbol} 的足夠資料，請確認代號是否正確（例如 2330.TW、6488.TWO）。")
     st.stop()
 
 name = load_name(symbol)
 
-# ---------- 頂部資訊卡 ----------
-last, prev = df.iloc[-1], df.iloc[-2]
+# =====================================================================
+# 頂部資訊卡
+# =====================================================================
+last, prev = full.iloc[-1], full.iloc[-2]
 change = last["Close"] - prev["Close"]
 pct = change / prev["Close"] * 100
 color = UP_COLOR if change > 0 else DOWN_COLOR if change < 0 else "#757575"
 arrow = "▲" if change > 0 else "▼" if change < 0 else "－"
 
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("股票", f"{name}", symbol)
-c2.metric("最新收盤價", f"{last['Close']:,.2f}", f"資料日期 {df.index[-1]:%Y-%m-%d}", delta_color="off")
-c3.markdown(
-    f"<div style='font-size:14px;opacity:.7'>漲跌金額</div>"
-    f"<div style='font-size:2.2rem;color:{color};font-weight:600'>{arrow} {abs(change):,.2f}</div>",
-    unsafe_allow_html=True,
-)
-c4.markdown(
-    f"<div style='font-size:14px;opacity:.7'>漲跌幅</div>"
-    f"<div style='font-size:2.2rem;color:{color};font-weight:600'>{arrow} {abs(pct):.2f}%</div>",
-    unsafe_allow_html=True,
-)
+recent = full.iloc[-20:]
+support, resistance = recent["Low"].min(), recent["High"].max()
+vol_ratio = last["Volume"] / full["Volume"].iloc[-21:-1].mean()
 
-# ---------- 主圖表：K 線 + 均線 + 成交量 ----------
-st.subheader("K 線圖與成交量")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("股票", name, symbol)
+c2.metric("最新收盤價", f"{last['Close']:,.2f}", f"資料日期 {full.index[-1]:%Y-%m-%d}", delta_color="off")
+c3.markdown(big_number("漲跌金額", f"{arrow} {abs(change):,.2f}", color), unsafe_allow_html=True)
+c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
+
+# =====================================================================
+# 多空訊號儀表板
+# =====================================================================
+st.header("🎯 量化技術面買賣點分析")
+score, factors = score_signals(full)
+label, label_color = score_label(score)
+buys, risks = trade_points(full, support, resistance)
+
+g_col, f_col = st.columns([1, 1.3])
+with g_col:
+    gauge = go.Figure(go.Indicator(
+        mode="gauge+number",
+        value=score,
+        number={"suffix": " 分"},
+        title={"text": f"多空趨勢評分：<b style='color:{label_color}'>{label}</b>"},
+        gauge={
+            "axis": {"range": [0, 100]},
+            "bar": {"color": "#424242", "thickness": 0.25},
+            "steps": [
+                {"range": [0, 30], "color": "#a5d6a7"},
+                {"range": [30, 45], "color": "#dcedc8"},
+                {"range": [45, 55], "color": "#eeeeee"},
+                {"range": [55, 70], "color": "#ffcdd2"},
+                {"range": [70, 100], "color": "#ef9a9a"},
+            ],
+        },
+    ))
+    gauge.update_layout(height=280, margin=dict(l=20, r=20, t=60, b=10))
+    st.plotly_chart(gauge, width="stretch")
+with f_col:
+    st.markdown("**評分依據**（基準 50 分）")
+    st.dataframe(
+        pd.DataFrame(factors, columns=["項目", "狀態", "加減分"]),
+        hide_index=True, width="stretch",
+    )
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("20 日支撐", f"{support:,.2f}")
+    k2.metric("20 日壓力", f"{resistance:,.2f}")
+    k3.metric("MA60", f"{last['MA60']:,.2f}")
+    k4.metric("量比", f"{vol_ratio:.2f}")
+
+b_col, r_col = st.columns(2)
+with b_col:
+    st.markdown(f"<h4 style='color:{UP_COLOR}'>📈 偏多觀察點（買點參考）</h4>", unsafe_allow_html=True)
+    st.markdown("\n".join(f"- {b}" for b in buys))
+with r_col:
+    st.markdown(f"<h4 style='color:{DOWN_COLOR}'>⚠️ 風險警示點（賣點／停損參考）</h4>", unsafe_allow_html=True)
+    st.markdown("\n".join(f"- {r}" for r in risks))
+
+# =====================================================================
+# 技術線圖：K 線 + 均線 + 成交量 + RSI + MACD
+# =====================================================================
+st.header("📊 技術線圖")
 fig = make_subplots(
-    rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.75, 0.25]
+    rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+    row_heights=[0.5, 0.15, 0.17, 0.18],
+    subplot_titles=("", "成交量（張）", "RSI (14)", "MACD (12, 26, 9)"),
 )
-fig.add_trace(
-    go.Candlestick(
-        x=df.index,
-        open=df["Open"],
-        high=df["High"],
-        low=df["Low"],
-        close=df["Close"],
-        name="K 線",
-        increasing=dict(line=dict(color=UP_COLOR), fillcolor=UP_COLOR),
-        decreasing=dict(line=dict(color=DOWN_COLOR), fillcolor=DOWN_COLOR),
-    ),
-    row=1, col=1,
-)
-fig.add_trace(
-    go.Scatter(x=df.index, y=df["MA5"], name="MA5", line=dict(color="#fb8c00", width=1.5)),
-    row=1, col=1,
-)
-fig.add_trace(
-    go.Scatter(x=df.index, y=df["MA20"], name="MA20", line=dict(color="#1e88e5", width=1.5)),
-    row=1, col=1,
-)
+fig.add_trace(go.Candlestick(
+    x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="K 線",
+    increasing=dict(line=dict(color=UP_COLOR), fillcolor=UP_COLOR),
+    decreasing=dict(line=dict(color=DOWN_COLOR), fillcolor=DOWN_COLOR),
+), row=1, col=1)
+for col, c in (("MA5", "#fb8c00"), ("MA20", "#1e88e5"), ("MA60", "#8e24aa")):
+    fig.add_trace(go.Scatter(x=df.index, y=df[col], name=col, line=dict(color=c, width=1.5)), row=1, col=1)
+fig.add_hline(y=support, line_dash="dot", line_color=DOWN_COLOR, row=1, col=1,
+              annotation_text=f"支撐 {support:,.2f}", annotation_position="bottom left")
+fig.add_hline(y=resistance, line_dash="dot", line_color=UP_COLOR, row=1, col=1,
+              annotation_text=f"壓力 {resistance:,.2f}", annotation_position="top left")
+
 vol_colors = [UP_COLOR if c >= o else DOWN_COLOR for o, c in zip(df["Open"], df["Close"])]
-fig.add_trace(
-    go.Bar(x=df.index, y=df["Volume"] / 1000, name="成交量（張）", marker_color=vol_colors),
-    row=2, col=1,
-)
+fig.add_trace(go.Bar(x=df.index, y=df["Volume"] / 1000, name="成交量", marker_color=vol_colors,
+                     showlegend=False), row=2, col=1)
+
+fig.add_trace(go.Scatter(x=df.index, y=df["RSI"], name="RSI(14)", line=dict(color="#6d4c41", width=1.5),
+                         showlegend=False), row=3, col=1)
+fig.add_hline(y=70, line_dash="dash", line_color=UP_COLOR, row=3, col=1, annotation_text="超買 70")
+fig.add_hline(y=30, line_dash="dash", line_color=DOWN_COLOR, row=3, col=1, annotation_text="超賣 30")
+
+hist_colors = [UP_COLOR if h >= 0 else DOWN_COLOR for h in df["HIST"]]
+fig.add_trace(go.Bar(x=df.index, y=df["HIST"], name="MACD 柱", marker_color=hist_colors,
+                     showlegend=False), row=4, col=1)
+fig.add_trace(go.Scatter(x=df.index, y=df["DIF"], name="DIF", line=dict(color="#fb8c00", width=1.3),
+                         showlegend=False), row=4, col=1)
+fig.add_trace(go.Scatter(x=df.index, y=df["DEA"], name="訊號線", line=dict(color="#1e88e5", width=1.3),
+                         showlegend=False), row=4, col=1)
+
 fig.update_layout(
-    height=620,
-    xaxis_rangeslider_visible=False,
-    hovermode="x unified",
-    legend=dict(orientation="h", y=1.04, x=0),
-    margin=dict(l=10, r=10, t=30, b=10),
+    height=900, xaxis_rangeslider_visible=False, hovermode="x unified",
+    legend=dict(orientation="h", y=1.03, x=0), margin=dict(l=10, r=10, t=30, b=10),
 )
-# 隱藏週末空白
 fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
-fig.update_yaxes(title_text="股價", row=1, col=1)
-fig.update_yaxes(title_text="張", row=2, col=1)
+fig.update_yaxes(range=[0, 100], row=3, col=1)
 st.plotly_chart(fig, width="stretch")
 
-# ---------- 副圖表：RSI ----------
-st.subheader("RSI (14)")
-rsi_now = df["RSI"].iloc[-1]
-status = "超買" if rsi_now >= 70 else "超賣" if rsi_now <= 30 else "中性"
-st.caption(f"最新 RSI：**{rsi_now:.1f}**（{status}）")
+# =====================================================================
+# 新聞波動雷達
+# =====================================================================
+st.header("📰 新聞波動雷達")
+with st.spinner("蒐集最新新聞與事件中…"):
+    news = collect_news(symbol, name)
+    events = fetch_events(symbol)
 
-rsi_fig = go.Figure()
-rsi_fig.add_trace(
-    go.Scatter(x=df.index, y=df["RSI"], name="RSI(14)", line=dict(color="#8e24aa", width=1.8))
-)
-rsi_fig.add_hline(y=70, line_dash="dash", line_color=UP_COLOR, annotation_text="超買 70")
-rsi_fig.add_hline(y=30, line_dash="dash", line_color=DOWN_COLOR, annotation_text="超賣 30")
-rsi_fig.update_layout(
-    height=260,
-    yaxis=dict(range=[0, 100]),
-    hovermode="x unified",
-    margin=dict(l=10, r=10, t=10, b=10),
-    showlegend=False,
-)
-rsi_fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
-st.plotly_chart(rsi_fig, width="stretch")
+n_col, e_col = st.columns([2, 1])
+with e_col:
+    st.subheader("📅 近期除權息／財報")
+    if events:
+        for k, v in events:
+            st.markdown(f"- **{k}**：{v}")
+    else:
+        st.caption("目前無公布資料。")
 
-# ---------- 免責聲明 ----------
+    st.subheader("🔥 波動關鍵字熱度")
+    counter = Counter((k, g) for n in news for k, g in n["keywords"])
+    if counter:
+        st.markdown(" ".join(
+            f":{KEYWORD_GROUPS[g][0]}-badge[{k} ×{c}]" for (k, g), c in counter.most_common()
+        ))
+        hot = sum(1 for n in news if n["keywords"])
+        st.caption(f"{len(news)} 則新聞中有 {hot} 則含波動關鍵字。")
+    else:
+        st.caption("最新新聞中未出現波動關鍵字。")
+    st.caption("　".join(f":{c}-badge[{g}]" for g, (c, _) in KEYWORD_GROUPS.items()))
+
+with n_col:
+    st.subheader(f"🗞️ 最新 {len(news)} 則相關新聞")
+    if not news:
+        st.warning("暫時抓不到新聞，請稍後再試。")
+    for n in news:
+        badges = " ".join(f":{KEYWORD_GROUPS[g][0]}-badge[{k}]" for k, g in n["keywords"])
+        st.markdown(
+            f"**[{md_escape(n['title'])}]({n['link']})**  \n"
+            f"<span style='opacity:.6;font-size:13px'>{fmt_time(n['published'])}｜{n['source']}</span> {badges}",
+            unsafe_allow_html=True,
+        )
+
+# =====================================================================
+# AI 綜合買賣點分析
+# =====================================================================
+st.header("🤖 AI 新聞與買賣點綜合解讀")
+ai_key = (symbol, str(full.index[-1].date()))
+if not api_key:
+    st.info("在左側邊欄填入免費的 Gemini API Key（https://aistudio.google.com/apikey），即可解鎖 AI 綜合解讀。")
+else:
+    if st.button("🚀 一鍵啟動 AI 綜合買賣點分析", type="primary"):
+        prompt = build_prompt(name, symbol, full, change, pct, support, resistance, vol_ratio,
+                              score, label, factors, events, news)
+        with st.spinner(f"Gemini（{model}）分析中，約需 10–30 秒…"):
+            try:
+                st.session_state["ai_result"] = {"key": ai_key, "text": run_gemini(api_key, model, prompt)}
+            except Exception as e:
+                st.error(f"AI 分析失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
+    result = st.session_state.get("ai_result")
+    if result and result["key"] == ai_key:
+        with st.container(border=True):
+            st.markdown(result["text"].replace("$", r"\$"))
+
+# =====================================================================
+# 免責聲明
+# =====================================================================
 st.divider()
-st.caption("⚠️ 本網站數據僅供研究參考，不構成任何投資建議。")
+st.caption("⚠️ 本網站數據與 AI 分析僅供研究參考，不構成任何投資建議。")
