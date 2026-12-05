@@ -455,6 +455,19 @@ def stage1(df: pd.DataFrame, strategy: str, n: int = STAGE1_SIZE) -> tuple[pd.Da
     return d.head(max(n * 2, n)), matched  # 多留一倍作為第二階段備援
 
 
+def budget_a_stage1(df: pd.DataFrame, n: int = STAGE1_SIZE) -> pd.DataFrame:
+    """預算 A 組（整張買得起的低價股）初篩：當日量增轉強（上漲）或低本益比（0～15 倍）優先；
+    分數＝漲幅 40%＋成交張數 30%＋低本益比 30%。輸入應已過濾價格與流動性。"""
+    if df.empty:
+        return df.assign(s1=[], meets=[])
+    d = df.copy()
+    pe_ok = d["pe"].where(d["pe"] > 0)
+    cond = (d["pct"] > 0) | ((d["pe"] > 0) & (d["pe"] <= 15))
+    d["s1"] = (0.4 * _rank(d["pct"]) + 0.3 * _rank(d["lots"]) + 0.3 * _rank(pe_ok, ascending=False)).round(1)
+    d["meets"] = cond.fillna(False)
+    return d.sort_values(["meets", "s1"], ascending=[False, False]).head(n * 2)
+
+
 # ---------------------------------------------------------------------
 # 第二階段：技術面精算
 # ---------------------------------------------------------------------

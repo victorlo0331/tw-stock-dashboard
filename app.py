@@ -65,12 +65,14 @@ PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
 
-# 功能導航：三個主入口，以及個股深度分析工作區的子分頁
+# 功能導航：四個主入口，以及個股深度分析工作區的子分頁
 PAGE_SCAN = "🔍 全市場 Top 10 潛力股雷達"
+PAGE_BUDGET = "💰 預算智慧選股與配置"
 PAGE_BOARD = "⭐ 我的自選股總覽看板"
 PAGE_STOCK = "📈 個股深度分析工作區"
-PAGES = [PAGE_SCAN, PAGE_BOARD, PAGE_STOCK]
-PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BOARD: "board", PAGE_STOCK: "stock"}
+PAGES = [PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK]
+PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock"}
+DEFAULT_BUDGET = 10_000
 STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本"]
 
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
@@ -878,6 +880,22 @@ def on_cash_change() -> None:
     st.session_state.cash = parse_cash(st.session_state.cash_in)
 
 
+def set_budget(raw) -> None:
+    v = parse_cash(raw)
+    st.session_state.budget = v if v >= 1000 else DEFAULT_BUDGET
+    st.session_state.pop("budget_in", None)
+
+
+def on_budget_change() -> None:
+    st.session_state.budget = max(1000, parse_cash(st.session_state.budget_in))
+
+
+def start_budget_plan() -> None:
+    """側邊欄「幫我規劃這筆資金怎麼買」：跳到預算選股頁並自動執行海選。"""
+    st.session_state.nav_page = PAGE_BUDGET
+    st.session_state.budget_run = True
+
+
 def init_watchlist() -> None:
     """第一次載入時，從網址參數 ?wl=...&pos=...&s=... 還原自選股、持倉與目前查看的股票。
     網址沒有 wl 參數時先用預設清單，再由 sync_watchlist_storage() 從瀏覽器 localStorage 還原。"""
@@ -892,6 +910,9 @@ def init_watchlist() -> None:
     if "cash" not in st.session_state:  # 網址 ?cash=可用現金
         st.session_state.cash_from_url = "cash" in st.query_params
         set_cash(st.query_params.get("cash"))
+    if "budget" not in st.session_state:  # 網址 ?budget=預算；沒有時用可用現金或預設 10,000 元
+        st.session_state.budget_from_url = "budget" in st.query_params
+        set_budget(st.query_params.get("budget") or st.session_state.cash or DEFAULT_BUDGET)
     if "symbol_input" not in st.session_state:
         start = normalize_symbol(st.query_params.get("s", ""))
         st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
@@ -938,6 +959,8 @@ def apply_stored_watchlist(saved: str | None) -> bool:
         init_broker(str(data["broker"]), data.get("bfee"))
     if data.get("cash") and not st.session_state.get("cash_from_url"):
         set_cash(data["cash"])
+    if data.get("budget") and not st.session_state.get("budget_from_url"):
+        set_budget(data["budget"])
     if saved != "__none__" and st.session_state.get("wl_from_default"):
         if saved.startswith("{"):
             wl_raw, pos_raw = str(data.get("wl", "")), str(data.get("pos", ""))
@@ -964,7 +987,8 @@ def sync_watchlist_storage() -> None:
                                   "pos": format_positions(st.session_state.positions),
                                   "broker": st.session_state.broker_code,
                                   "bfee": custom_fee_param(),
-                                  "cash": st.session_state.cash}) if synced else None},
+                                  "cash": st.session_state.cash,
+                                  "budget": st.session_state.budget}) if synced else None},
         default={"saved": None},
         on_saved_change=lambda: None,
     )
@@ -1452,6 +1476,169 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
 
 
 # =====================================================================
+# 💰 預算智慧選股：A 組整張低價轉強股 ＋ B 組零股強勢股 → AI 3 套購買組合
+# =====================================================================
+BUDGET_STRATEGY = "📈 爆量轉強＋合理估值潛力股"
+BUDGET_A_MIN_LOTS, BUDGET_B_MIN_LOTS = 500, 1000   # 排除冷門殭屍股：日成交量下限（張）
+BUDGET_A_N, BUDGET_B_N, BUDGET_POOL = 5, 8, 20
+BUDGET_SPLITS = (1.0, 0.6, 0.5, 0.4)
+
+
+def budget_quote(price: float, budget: float, rule: dict) -> dict:
+    """在不同預算比例下可買股數與含手續費金額（給 AI 參考，避免它自己算錯）。"""
+    out = {}
+    for frac in BUDGET_SPLITS:
+        n = max_buy_shares(budget * frac, price, rule)
+        need, fee = buy_cash_needed(n, price, rule) if n else (0, 0)
+        out[f"{frac:.0%} 預算（{budget * frac:,.0f} 元）"] = (
+            f"可買 {lots_text(n)}，花費 {need:,} 元（含手續費 {fee:,} 元）" if n else "買不起 1 股")
+    return out
+
+
+def run_budget_screen(budget: int, api_key: str) -> dict:
+    from concurrent.futures import ThreadPoolExecutor
+
+    rule = fee_rule()
+    status = st.status(f"預算 {budget:,} 元全市場海選中…", expanded=True)
+    status.write("① 讀取證交所＋櫃買中心盤後總表（排除 ETF、權證與你已持有的股票）…")
+    market, errors = load_market_table()
+    if market.empty:
+        status.update(label="官方資料讀取失敗", state="error")
+        return {"error": f"無法取得官方盤後資料（{'、'.join(errors) or '未知錯誤'}），請稍後再試。"}
+    held = set(st.session_state.positions)
+    common = market[market["code"].str.match(ms.COMMON_STOCK_RE) & market["close"].notna() & (market["close"] > 0)
+                    & market["pct"].notna() & ~market["symbol"].isin(held)]
+    a_pool = common[(common["lots"] >= BUDGET_A_MIN_LOTS) & (common["close"] <= budget / 1000)]
+    a_pool = a_pool.loc[a_pool["close"].map(lambda p: buy_cash_needed(1000, float(p), rule)[0] <= budget).astype(bool)]
+    b_pool = common[(common["lots"] >= BUDGET_B_MIN_LOTS) & (common["close"] <= budget)]
+    b_pool = b_pool.loc[b_pool["close"].map(lambda p: buy_cash_needed(1, float(p), rule)[0] <= budget).astype(bool)]
+    status.write(f"② 普通股 {len(common):,} 檔 → A 組整張買得起（股價 ≤ {budget / 1000:,.2f} 元、"
+                 f"成交 ≥ {BUDGET_A_MIN_LOTS} 張）{len(a_pool):,} 檔；B 組 1 股買得起（成交 ≥ {BUDGET_B_MIN_LOTS:,} 張）"
+                 f"{len(b_pool):,} 檔")
+    a_c = ms.budget_a_stage1(a_pool, BUDGET_POOL)
+    b_c, _ = ms.stage1(b_pool, BUDGET_STRATEGY, BUDGET_POOL) if not b_pool.empty else (b_pool, 0)
+
+    status.write("③ 抓取候選股近 60 日 K 線，計算均線、RSI、量比與技術分數…")
+    syms = tuple(sorted(set(a_c["symbol"].head(BUDGET_POOL)) | set(b_c["symbol"].head(BUDGET_POOL))))
+    hist = load_histories(syms)
+    a_top = ms.stage2(a_c, hist, BUDGET_STRATEGY, BUDGET_POOL, BUDGET_A_N) if not a_c.empty else pd.DataFrame()
+    if not b_c.empty and not a_top.empty:
+        b_c = b_c[~b_c["symbol"].isin(a_top["symbol"])]
+    b_top = ms.stage2(b_c, hist, BUDGET_STRATEGY, BUDGET_POOL, BUDGET_B_N) if not b_c.empty else pd.DataFrame()
+    del hist
+
+    status.write("④ 蒐集近 7 天新聞與官方產業別、主要經營業務…")
+    try:
+        company = load_company_profiles()
+    except Exception as e:  # noqa: BLE001
+        company = {}
+        errors = [*errors, f"company_profiles: {type(e).__name__}"]
+
+    def business(code: str) -> dict:
+        try:
+            return load_main_business(code)
+        except Exception:
+            return {}
+
+    groups = {}
+    for gname, top in (("A", a_top), ("B", b_top)):
+        if top.empty:
+            groups[gname] = []
+            continue
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            news_list = list(pool.map(lambda r: recent_news(r[0], r[1]), zip(top["code"], top["name"])))
+            businesses = list(pool.map(business, top["code"]))
+        items = []
+        for i, ((_, r), n, b) in enumerate(zip(top.iterrows(), news_list, businesses), 1):
+            fact = ms.fact_sheet(i, r, n, None, ms.official_profile(r["code"], company, b))
+            for k in ("官方板塊", "細分產業", "公司簡介"):
+                fact.pop(k, None)
+            if fact.get("主要經營業務"):
+                fact["主要經營業務"] = fact["主要經營業務"][:150]
+            fact["組別"] = "A 組・整張低價轉強股" if gname == "A" else "B 組・零股強勢潛力股"
+            if gname == "A":
+                cost1, fee1 = buy_cash_needed(1000, float(r["close"]), rule)
+                fact["買1整張含手續費"] = f"{cost1:,} 元（手續費 {fee1:,} 元）"
+            fact["預算試算"] = budget_quote(float(r["close"]), budget, rule)
+            items.append({"symbol": r["symbol"], "fact": fact})
+        groups[gname] = items
+
+    ai_text, ai_error = None, None
+    if api_key and (groups["A"] or groups["B"]):
+        status.write(f"⑤ Gemini（{model}）依真實股價與新聞設計 3 套購買組合…")
+        try:
+            ai_text = call_gemini_with_fallback(build_budget_prompt(budget, rule, groups), BUDGET_SYSTEM,
+                                                temperature=0.3)
+        except Exception as e:  # noqa: BLE001
+            ai_error = f"{type(e).__name__}: {e}"
+    status.update(label=f"預算海選完成：A 組 {len(groups['A'])} 檔、B 組 {len(groups['B'])} 檔",
+                  state="complete", expanded=False)
+    return {
+        "budget": budget, "fee_key": fee_rule_key(), "rule_label": rule["label"],
+        "groups": groups, "ai_text": ai_text, "ai_error": ai_error, "errors": errors,
+        "funnel": [len(common), len(a_pool), len(b_pool)],
+        "date": str(common["date"].dropna().max()) if not common.empty else "",
+        "time": pd.Timestamp.now(tz=TZ).strftime("%m/%d %H:%M"),
+        "held": sorted(held),
+    }
+
+
+BUDGET_SYSTEM = """你是台灣股市的小資金配置顧問，任務是依使用者的可用預算，從程式海選出的候選股中設計可直接執行的購買清單。
+嚴格規則：
+- 一律使用繁體中文，用 Markdown 標題與表格呈現。
+- 只能推薦事實包裡的股票；股價、本益比、均線、RSI、新聞標題都只能引用事實包中的數字與文字，禁止捏造或引用事實包以外的新聞、財報、目標價。
+- 每個方案的總花費（含買進手續費）都不得超過可用預算；股數必須是整數，並寫成「X 張 Y 股」或「Y 股（零股）」。
+- 可買股數與花費請優先直接引用事實包「預算試算」欄位的數字；若使用其他金額拆分，手續費依提供的券商規則計算（無條件捨去、套用低消，整股與零股分開計費）。
+- 引用新聞時寫出事實包中的標題；沒有新聞的股票要明說「近 7 天無相關新聞，僅依量價與技術面」。
+- 每檔推薦股票都要寫出「代號＋名稱」、建議買進價位（參考收盤價、MA5、MA20）與停損價。
+- 最後提醒：以上為資金配置情境分析，非投資建議，請依個人狀況自行判斷。"""
+
+
+def build_budget_prompt(budget: int, rule: dict, groups: dict[str, list[dict]]) -> str:
+    def dump(items):
+        return json.dumps([{k: v for k, v in it["fact"].items() if v not in (None, "", [])} for it in items],
+                          ensure_ascii=False, indent=1)
+
+    fee_desc = (f"成交當下直接以 {discount_text(rule['discount'])} 計算手續費" if rule["instant"] else
+                f"成交時先收牌告 0.1425%（無條件捨去），次月退還折讓（{discount_text(rule['discount'])}）")
+    a_note = "" if groups["A"] else "（本次預算內沒有符合條件的整張低價轉強股，A 組為空）"
+    return f"""【使用者可用預算】{budget:,} 元（只考慮全新標的，已排除使用者目前持有的股票）
+【券商手續費規則】{rule['label']}：{fee_desc}、{min_fee_text(rule)}；手續費 = max(低消, 無條件捨去(成交金額 × 0.1425%)) ；買進不需證交稅，賣出證交稅 0.3%
+
+【A 組：整張買得起的低價轉強股（股價 ≤ {budget / 1000:,.2f} 元、日成交 ≥ {BUDGET_A_MIN_LOTS} 張）】{a_note}
+{dump(groups['A'])}
+
+【B 組：1 股就買得起的全市場強勢潛力股（適合零股配置、日成交 ≥ {BUDGET_B_MIN_LOTS:,} 張）】
+{dump(groups['B'])}
+
+請設計 3 套總花費不超過 {budget:,} 元的購買組合，依序輸出：
+
+## 方案一：🎯 集中火力單押型
+把預算集中在 1 檔目前勝率最高的候選股。用表格列出：代號＋名稱｜可買股數｜預估花費（含手續費）｜手續費｜建議買進價位｜停損點；表格下方說明選它的理由（引用技術面數據與新聞標題）與主要風險。
+
+## 方案二：⚖️ 雙星分散配置型（零股組合）
+把預算拆成兩筆（例如 60% 買一檔穩健產業龍頭零股＋40% 買一檔高爆發題材股零股），表格列出兩檔各自的配置金額、可買股數、預估花費、建議買進價位、停損點與入選原因，並寫出合計花費與剩餘現金。
+
+## 方案三：💎 整張銅板轉機型
+若 A 組有合適標的：說明買進 1 整張的優勢（例如除權息、股利以整張計算、流動性較佳）與風險（低價股波動、基本面轉機不確定），列出代號、1 整張花費、建議買進價位與停損點。
+若 A 組為空或都不合適：改為「分批留現金策略」：建議先動用約一半預算（例如 {budget // 2:,} 元）買進哪一檔、可買股數與花費，另一半保留等拉回到哪個價位再加碼。
+
+## 📌 三套方案比較與最終建議
+用一張表比較三套方案的風險高低、適合對象、資金使用率，最後依目前市場訊號給出首選。"""
+
+
+def plan_recommended(plan: dict) -> list[dict]:
+    """依 AI 文字中出現的順序，找出被推薦的候選股（只認事實包內的代號，避免捏造）。"""
+    items = {it["fact"]["代號"]: it for g in ("A", "B") for it in plan["groups"][g]}
+    text = plan.get("ai_text") or ""
+    seen = []
+    for code in re.findall(r"(?<!\d)(\d{4})(?!\d)", text):
+        if code in items and code not in seen:
+            seen.append(code)
+    return [items[c] for c in seen]
+
+
+# =====================================================================
 # 側邊欄
 # =====================================================================
 init_watchlist()
@@ -1460,6 +1647,15 @@ with st.sidebar:
     sync_watchlist_storage()
     st.header("🧭 功能導航選單")
     st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
+
+    st.divider()
+    st.header("💵 可用資金預算")
+    st.session_state.setdefault("budget_in", int(st.session_state.budget))
+    st.number_input("可用資金預算（NTD 元）", key="budget_in", min_value=1000, max_value=10**9, step=1000,
+                    on_change=on_budget_change,
+                    help="輸入想投入的金額，AI 會從全市場海選出這筆錢買得起的新潛力股，並設計 3 套購買組合。")
+    st.button("🚀 幫我規劃這筆資金怎麼買", type="primary", on_click=start_budget_plan, width="stretch",
+              key="btn_budget_sidebar")
 
     st.divider()
     st.header("📈 個股設定")
@@ -1566,6 +1762,7 @@ if st.session_state.cash > 0:
     st.query_params["cash"] = str(st.session_state.cash)
 elif "cash" in st.query_params:
     del st.query_params["cash"]
+st.query_params["budget"] = str(st.session_state.budget)
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
 
@@ -2490,10 +2687,116 @@ def page_stock() -> None:
 
 
 # =====================================================================
+# 頁面：💰 預算智慧選股與配置
+# =====================================================================
+def render_budget_stock(it: dict, prefix: str, budget: int) -> None:
+    f, sym = it["fact"], it["symbol"]
+    with st.container(border=True):
+        pct = f.get("漲跌幅%") or 0
+        st.markdown(
+            f"**{md_escape(f['名稱'])}** <span style='opacity:.6'>{f['代號']}・{f['市場']}</span>　"
+            + chip(f["組別"], "#6d4c41", light=True)
+            + f"<div style='font-size:1.35rem;font-weight:600'>{f['收盤價']:,.2f}"
+              f" <span style='font-size:.95rem;color:{pnl_color(pct)}'>{pct:+.2f}%</span></div>",
+            unsafe_allow_html=True,
+        )
+        industry = f.get("官方產業別") or "產業別未公開"
+        pe = f.get("本益比")
+        st.caption(f"🏷️ {industry}｜綜合分數 {f.get('綜合分數')}｜RSI {f.get('RSI14')}｜量比 {f.get('量比_今日對20日均量')}｜"
+                   f"本益比 {pe if pe else '—'}｜{'、'.join(f.get('均線位置') or [])}")
+        if f.get("買1整張含手續費"):
+            st.caption(f"💎 買 1 整張：{f['買1整張含手續費']}")
+        full = next(iter(f["預算試算"].values()))
+        st.caption(f"💵 {budget:,} 元全投入：{full}")
+        news = f.get("近7日新聞") or []
+        if news:
+            st.markdown("\n".join(f"- [{md_escape(n['標題'])}]({n['連結']})　<span style='opacity:.6;font-size:12px'>"
+                                  f"{n['媒體']}｜{n['日期']}</span>" for n in news[:2]), unsafe_allow_html=True)
+        else:
+            st.caption("📰 近 7 天查無相關新聞。")
+        b1, b2 = st.columns(2)
+        in_wl = sym in st.session_state.watchlist
+        b1.button("✅ 已在自選股" if in_wl else "➕ 加入自選股", key=f"{prefix}_add_{sym}",
+                  on_click=add_stock, args=(sym,), disabled=in_wl, width="stretch")
+        b2.button("🔍 深入分析此股", key=f"{prefix}_view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+
+
+def page_budget() -> None:
+    st.title("💰 預算智慧選股與配置")
+    budget = int(st.session_state.budget)
+    rule = fee_rule()
+    st.caption("輸入可用資金後，從上市＋上櫃約 1,800 檔普通股中海選出「這筆錢買得起」的新潛力股"
+               "（排除 ETF、冷門股與你已持有的股票），再由 AI 設計 3 套不超過預算的購買組合。")
+    m1, m2, m3 = st.columns(3)
+    m1.markdown(big_number("可用資金預算", f"{budget:,}", "#424242"), unsafe_allow_html=True)
+    m2.markdown(big_number("A 組整張門檻（股價）", f"≤ {budget / 1000:,.2f}", "#424242"), unsafe_allow_html=True)
+    m3.markdown(big_number("B 組零股門檻（股價）", f"≤ {budget:,}", "#424242"), unsafe_allow_html=True)
+    st.caption(fee_rule_caption() + "｜預算可在左側「💵 可用資金預算」修改。")
+
+    run = st.session_state.pop("budget_run", False)
+    if st.button("🚀 幫我規劃這筆資金怎麼買", type="primary", key="btn_budget_page") or run:
+        st.session_state["budget_plan"] = run_budget_screen(budget, api_key)
+
+    plan = st.session_state.get("budget_plan")
+    if not plan:
+        st.info(f"按下「幫我規劃這筆資金怎麼買」，開始以 {budget:,} 元預算海選（第一次約需 30–60 秒，官方資料快取 1 小時）。")
+        return
+    if plan.get("error"):
+        st.error(plan["error"])
+        return
+    if plan["budget"] != budget or plan["fee_key"] != fee_rule_key():
+        st.warning(f"目前顯示的是預算 {plan['budget']:,} 元（{plan['rule_label']}）的結果；"
+                   "預算或券商已變更，請重新按「幫我規劃這筆資金怎麼買」。")
+    common_n, a_n, b_n = plan["funnel"]
+    st.caption(f"官方資料日期 {plan['date']}｜海選時間 {plan['time']}｜普通股 {common_n:,} 檔 → "
+               f"A 組可整張買 {a_n:,} 檔、B 組可零股買 {b_n:,} 檔 → 精選 A {len(plan['groups']['A'])} 檔＋"
+               f"B {len(plan['groups']['B'])} 檔"
+               + (f"｜已排除持股：{'、'.join(plan['held'])}" if plan["held"] else "")
+               + (f"｜⚠️ 部分資料源失敗：{'、'.join(plan['errors'])}" if plan["errors"] else ""))
+
+    st.subheader("🤖 AI 專屬資金配置顧問：3 套購買組合")
+    if plan["ai_text"]:
+        with st.container(border=True):
+            st.markdown(plan["ai_text"].replace("$", r"\$"))
+        recs = plan_recommended(plan)
+        if recs:
+            st.subheader("📌 AI 推薦標的：一鍵追蹤與深入研究")
+            cols = st.columns(min(len(recs), 3))
+            for i, it in enumerate(recs):
+                with cols[i % len(cols)]:
+                    render_budget_stock(it, "rec", plan["budget"])
+    elif plan["ai_error"]:
+        st.error(f"AI 配置建議產生失敗：{plan['ai_error'][:300]}")
+    elif not api_key:
+        st.info("在左側邊欄填入免費的 Gemini API Key 後重新規劃，即可產生 3 套 AI 購買組合。下方為海選出的候選股原始數據。")
+    elif not (plan["groups"]["A"] or plan["groups"]["B"]):
+        st.warning("這筆預算在全市場找不到符合流動性條件的候選股，請提高預算後再試。")
+
+    for g, title, empty_msg in (
+        ("A", f"💎 A 組：整張買得起的低價轉強股（股價 ≤ {plan['budget'] / 1000:,.2f} 元）",
+         "預算內沒有符合流動性與轉強條件的整張低價股（AI 方案三會改用分批留現金策略）。"),
+        ("B", "🚀 B 組：全市場強勢潛力股（零股配置）", "預算內沒有符合條件的零股候選股。"),
+    ):
+        items = plan["groups"][g]
+        with st.expander(f"{title}｜{len(items)} 檔", expanded=not plan["ai_text"]):
+            if not items:
+                st.caption(empty_msg)
+            for i in range(0, len(items), 2):
+                cols = st.columns(2)
+                for col, it in zip(cols, items[i:i + 2]):
+                    with col:
+                        render_budget_stock(it, f"pool{g}", plan["budget"])
+    st.caption("⚠️ 候選股依官方盤後資料、技術指標與近 7 天新聞標題篩選，AI 方案只引用這些事實；"
+               "股價可能已變動，下單前請再確認。本網站數據與 AI 分析僅供研究參考，不構成任何投資建議。")
+
+
+# =====================================================================
 # 頁面路由
 # =====================================================================
 if st.session_state.nav_page == PAGE_SCAN:
     page_scan()
+elif st.session_state.nav_page == PAGE_BUDGET:
+    page_budget()
 elif st.session_state.nav_page == PAGE_BOARD:
     page_board()
 else:
