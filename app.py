@@ -48,6 +48,14 @@ PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
 SCREEN_MODEL = "gemini-3.5-flash-lite"  # 全市場海選實證說明固定使用的模型
 
+# 功能導航：三個主入口，以及個股深度分析工作區的子分頁
+PAGE_SCAN = "🔍 全市場 Top 10 潛力股雷達"
+PAGE_BOARD = "⭐ 我的自選股總覽看板"
+PAGE_STOCK = "📈 個股深度分析工作區"
+PAGES = [PAGE_SCAN, PAGE_BOARD, PAGE_STOCK]
+PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BOARD: "board", PAGE_STOCK: "stock"}
+STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本"]
+
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
 KEYWORD_GROUPS = {
     "營運財報": ("orange", ["法說會", "營收", "財報", "獲利", "EPS", "毛利率", "擴產", "訂單",
@@ -442,7 +450,8 @@ def trade_points(df: pd.DataFrame, support: float, resistance: float) -> tuple[l
 # AI 分析
 # =====================================================================
 def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
-                 score, label, factors, events, news, fund, topic, industry_news) -> str:
+                 score, label, factors, events, news, fund, topic, industry_news, mode: str = "trade") -> str:
+    """mode="trade"：三輪多空辯論＋買賣點裁決；mode="vision"：產業願景四維度評級。"""
     last = df.iloc[-1]
     is_etf = fund.get("quoteType") == "ETF"
     summary = (fund.get("longBusinessSummary") or "無")[:1200]
@@ -486,14 +495,27 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 【中長線產業趨勢新聞】（搜尋關鍵字：{topic}）
 {industry_lines}
 
-請依下列格式輸出，具體價位請引用上方支撐、壓力與均線數值：
+{TRADE_FORMAT if mode == "trade" else VISION_FORMAT}"""
+
+
+TRADE_FORMAT = """請先讓 🐂 多方分析師與 🐻 空方分析師進行三輪辯論，再由 ⚖️ 裁判做出買賣點裁決。
+依下列格式輸出，具體價位請引用上方支撐、壓力與均線數值：
 ## 1. 近期可能造成股價劇烈波動的關鍵因素
-## 2. 消息面與技術面是否一致
-## 3. 買賣點觀察策略
-### 短線（數日～2 週）
-### 波段（1～3 個月）
-### 風險提示
-## 4. 產業願景與未來性評估
+## 2. 三輪多空辯論
+### 第 1 輪｜立論
+（🐂 多方、🐻 空方各 2～3 點，需引用上方數據或新聞）
+### 第 2 輪｜交叉反駁
+（雙方至少各反駁對方一個論點）
+### 第 3 輪｜最終陳述
+## 3. ⚖️ 裁判裁決
+### 消息面與技術面是否一致
+### 短線（數日～2 週）買賣點
+### 波段（1～3 個月）買賣點
+### 風險提示與停損
+"""
+
+VISION_FORMAT = """請依下列格式輸出：
+## 1. 產業願景與未來性評估
 每個維度標題後面給 1～5 顆星評級，用 ★ 與 ☆ 共 5 個符號表示（例如 ★★★★☆ 4/5），再條列 2～4 點說明：
 ### (1) 產業生命週期與成長動能
 （判斷產業處於爆發期、成長期或成熟／衰退期；說明未來 1～3 年的市場需求與成長驅動力）
@@ -503,7 +525,7 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 （結合本益比、營收成長率與毛利率，評估目前股價是否已提前反映未來利多；星等越高代表估值越合理）
 ### (4) 中長線結構性風險
 （技術替代、地緣政治、產能過剩、景氣循環反轉等；星等越高代表風險越可控、越低代表風險越高）
-## 5. 短線買賣點 × 長線產業願景 綜合結論
+## 2. 短線買賣點 × 長線產業願景 綜合結論
 （用 2～4 句話整合短線技術面與長線產業面，例如：產業處於長線多頭但短線技術面過熱，建議拉回季線分批布局）
 """
 
@@ -599,6 +621,9 @@ def init_watchlist() -> None:
     if "symbol_input" not in st.session_state:
         start = normalize_symbol(st.query_params.get("s", ""))
         st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
+    if "nav_page" not in st.session_state:  # 網址 ?p=scan|board|stock 還原上次所在頁面
+        by_param = {v: k for k, v in PAGE_PARAM.items()}
+        st.session_state.nav_page = by_param.get(st.query_params.get("p", ""), PAGE_BOARD)
 
 
 def flash(kind: str, text: str) -> None:
@@ -606,7 +631,14 @@ def flash(kind: str, text: str) -> None:
 
 
 def view_stock(symbol: str) -> None:
+    """設定為當前分析股票，並跳轉到個股深度分析工作區的第一個子分頁。"""
     st.session_state.symbol_input = symbol
+    go_stock_page()
+
+
+def go_stock_page() -> None:
+    st.session_state.nav_page = PAGE_STOCK
+    st.session_state.stock_tab = STOCK_TABS[0]
 
 
 def remove_stock(symbol: str) -> None:
@@ -830,8 +862,13 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
 init_watchlist()
 
 with st.sidebar:
-    st.header("⚙️ 查詢設定")
-    st.text_input("股票代號（可自行輸入，上櫃股請用 .TWO）", key="symbol_input")
+    st.header("🧭 功能導航選單")
+    st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
+
+    st.divider()
+    st.header("📈 個股設定")
+    st.text_input("股票代號（可自行輸入，上櫃股請用 .TWO）", key="symbol_input", on_change=go_stock_page,
+                  help="輸入代號後按 Enter，會直接進入個股深度分析工作區。")
     symbol = normalize_symbol(st.session_state.symbol_input)
     period = st.radio("圖表區間", list(PERIODS), format_func=PERIODS.get, index=1)
     if symbol and SYMBOL_RE.match(symbol) and symbol not in st.session_state.watchlist:
@@ -852,7 +889,7 @@ with st.sidebar:
         r1, r2, r3 = st.columns([3, 1.4, 1.4], vertical_alignment="center")
         label = f"**{load_name(sym)}** {sym}"
         r1.markdown(f"▶ {label}" if sym == symbol else label)
-        r2.button("查看", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+        r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
         r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
     st.caption("🔖 清單已同步到網址，把這個頁面加入書籤，下次打開清單就會還原。")
 
@@ -879,13 +916,14 @@ with st.sidebar:
 # 同步到網址參數，加入書籤即可保存自選股與目前查看的股票
 st.query_params["wl"] = ",".join(st.session_state.watchlist)
 st.query_params["s"] = symbol
-
-st.title("📡 台股新聞波動雷達 + AI 買賣點分析")
+st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
 
 # =====================================================================
-# 自選股即時總覽看板
+# 頁面：⭐ 我的自選股總覽看板
 # =====================================================================
-with st.expander("⭐ 我的自選股總覽看板", expanded=True):
+def page_board() -> None:
+    st.title("⭐ 我的自選股總覽看板")
+    st.caption("一覽所有自選股的即時行情與多空燈號；點「🔎 深入分析此股」進入個股深度分析工作區。")
     wl = st.session_state.watchlist
     if not wl:
         st.caption("自選股清單是空的，請在左側邊欄新增。")
@@ -910,235 +948,11 @@ with st.expander("⭐ 我的自選股總覽看板", expanded=True):
                     f"<b style='color:{light_color}'>{light}</b></div>",
                     unsafe_allow_html=True,
                 )
-                st.button("查看分析" if sym != symbol else "分析中 ▶", key=f"board_{sym}",
-                          on_click=view_stock, args=(sym,), disabled=sym == symbol, width="stretch")
+                st.button("🔎 深入分析此股", key=f"board_{sym}", on_click=view_stock, args=(sym,),
+                          type="primary" if sym == symbol else "secondary", width="stretch")
     st.caption("燈號依趨勢評分：≥55 偏多、46–54 觀望、≤45 偏空。漲紅跌綠。")
 
-if not symbol:
-    st.info("請在左側輸入股票代號。")
-    st.stop()
 
-with st.spinner("載入股價資料中…"):
-    df, full = load_history(symbol, period)
-
-if df.empty or len(full) < 60:
-    st.error(f"找不到 {symbol} 的足夠資料，請確認代號是否正確（例如 2330.TW、6488.TWO）。")
-    st.stop()
-
-name = load_name(symbol)
-
-# =====================================================================
-# 頂部資訊卡
-# =====================================================================
-last, prev = full.iloc[-1], full.iloc[-2]
-change = last["Close"] - prev["Close"]
-pct = change / prev["Close"] * 100
-color = UP_COLOR if change > 0 else DOWN_COLOR if change < 0 else "#757575"
-arrow = "▲" if change > 0 else "▼" if change < 0 else "－"
-
-recent = full.iloc[-20:]
-support, resistance = recent["Low"].min(), recent["High"].max()
-vol_ratio = last["Volume"] / full["Volume"].iloc[-21:-1].mean()
-
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("股票", name, symbol)
-c2.metric("最新收盤價", f"{last['Close']:,.2f}", f"資料日期 {full.index[-1]:%Y-%m-%d}", delta_color="off")
-c3.markdown(big_number("漲跌金額", f"{arrow} {abs(change):,.2f}", color), unsafe_allow_html=True)
-c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
-
-# =====================================================================
-# 資料蒐集（兩個分頁與 AI 共用）
-# =====================================================================
-with st.spinner("蒐集最新新聞、事件與產業資料中…"):
-    news = collect_news(symbol, name)
-    events = fetch_events(symbol)
-    fund = fetch_fundamentals(symbol)
-    topic = industry_topic(symbol, name, fund)
-    industry_news = collect_industry_news(topic, news)
-
-score, factors = score_signals(full)
-label, label_color = score_label(score)
-buys, risks = trade_points(full, support, resistance)
-
-tab_short, tab_long, tab_scan, tab_sim = st.tabs(
-    ["📈 短線技術與新聞買賣點", "🔭 產業願景與未來性評估", "🔍 潛力股雷達", "🎲 未來走勢模擬與全劇本推演"]
-)
-
-with tab_short:
-    # =====================================================================
-    # 多空訊號儀表板
-    # =====================================================================
-    st.subheader("🎯 量化技術面買賣點分析")
-
-    g_col, f_col = st.columns([1, 1.3])
-    with g_col:
-        gauge = go.Figure(go.Indicator(
-            mode="gauge+number",
-            value=score,
-            number={"suffix": " 分"},
-            title={"text": f"多空趨勢評分：<b style='color:{label_color}'>{label}</b>"},
-            gauge={
-                "axis": {"range": [0, 100]},
-                "bar": {"color": "#424242", "thickness": 0.25},
-                "steps": [
-                    {"range": [0, 30], "color": "#a5d6a7"},
-                    {"range": [30, 45], "color": "#dcedc8"},
-                    {"range": [45, 55], "color": "#eeeeee"},
-                    {"range": [55, 70], "color": "#ffcdd2"},
-                    {"range": [70, 100], "color": "#ef9a9a"},
-                ],
-            },
-        ))
-        gauge.update_layout(height=280, margin=dict(l=20, r=20, t=60, b=10))
-        st.plotly_chart(gauge, width="stretch")
-    with f_col:
-        st.markdown("**評分依據**（基準 50 分）")
-        st.dataframe(
-            pd.DataFrame(factors, columns=["項目", "狀態", "加減分"]),
-            hide_index=True, width="stretch",
-        )
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("20 日支撐", f"{support:,.2f}")
-        k2.metric("20 日壓力", f"{resistance:,.2f}")
-        k3.metric("MA60", f"{last['MA60']:,.2f}")
-        k4.metric("量比", f"{vol_ratio:.2f}")
-
-    b_col, r_col = st.columns(2)
-    with b_col:
-        st.markdown(f"<h4 style='color:{UP_COLOR}'>📈 偏多觀察點（買點參考）</h4>", unsafe_allow_html=True)
-        st.markdown("\n".join(f"- {b}" for b in buys))
-    with r_col:
-        st.markdown(f"<h4 style='color:{DOWN_COLOR}'>⚠️ 風險警示點（賣點／停損參考）</h4>", unsafe_allow_html=True)
-        st.markdown("\n".join(f"- {r}" for r in risks))
-
-    # =====================================================================
-    # 技術線圖：K 線 + 均線 + 成交量 + RSI + MACD
-    # =====================================================================
-    st.subheader("📊 技術線圖")
-    fig = make_subplots(
-        rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03,
-        row_heights=[0.5, 0.15, 0.17, 0.18],
-        subplot_titles=("", "成交量（張）", "RSI (14)", "MACD (12, 26, 9)"),
-    )
-    fig.add_trace(go.Candlestick(
-        x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="K 線",
-        increasing=dict(line=dict(color=UP_COLOR), fillcolor=UP_COLOR),
-        decreasing=dict(line=dict(color=DOWN_COLOR), fillcolor=DOWN_COLOR),
-    ), row=1, col=1)
-    for col, c in (("MA5", "#fb8c00"), ("MA20", "#1e88e5"), ("MA60", "#8e24aa")):
-        fig.add_trace(go.Scatter(x=df.index, y=df[col], name=col, line=dict(color=c, width=1.5)), row=1, col=1)
-    fig.add_hline(y=support, line_dash="dot", line_color=DOWN_COLOR, row=1, col=1,
-                  annotation_text=f"支撐 {support:,.2f}", annotation_position="bottom left")
-    fig.add_hline(y=resistance, line_dash="dot", line_color=UP_COLOR, row=1, col=1,
-                  annotation_text=f"壓力 {resistance:,.2f}", annotation_position="top left")
-
-    vol_colors = [UP_COLOR if c >= o else DOWN_COLOR for o, c in zip(df["Open"], df["Close"])]
-    fig.add_trace(go.Bar(x=df.index, y=df["Volume"] / 1000, name="成交量", marker_color=vol_colors,
-                         showlegend=False), row=2, col=1)
-
-    fig.add_trace(go.Scatter(x=df.index, y=df["RSI"], name="RSI(14)", line=dict(color="#6d4c41", width=1.5),
-                             showlegend=False), row=3, col=1)
-    fig.add_hline(y=70, line_dash="dash", line_color=UP_COLOR, row=3, col=1, annotation_text="超買 70")
-    fig.add_hline(y=30, line_dash="dash", line_color=DOWN_COLOR, row=3, col=1, annotation_text="超賣 30")
-
-    hist_colors = [UP_COLOR if h >= 0 else DOWN_COLOR for h in df["HIST"]]
-    fig.add_trace(go.Bar(x=df.index, y=df["HIST"], name="MACD 柱", marker_color=hist_colors,
-                         showlegend=False), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df["DIF"], name="DIF", line=dict(color="#fb8c00", width=1.3),
-                             showlegend=False), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df["DEA"], name="訊號線", line=dict(color="#1e88e5", width=1.3),
-                             showlegend=False), row=4, col=1)
-
-    fig.update_layout(
-        height=900, xaxis_rangeslider_visible=False, hovermode="x unified",
-        legend=dict(orientation="h", y=1.03, x=0), margin=dict(l=10, r=10, t=30, b=10),
-    )
-    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
-    fig.update_yaxes(range=[0, 100], row=3, col=1)
-    st.plotly_chart(fig, width="stretch")
-
-    # =====================================================================
-    # 新聞波動雷達
-    # =====================================================================
-    st.subheader("📰 新聞波動雷達")
-
-    n_col, e_col = st.columns([2, 1])
-    with e_col:
-        st.subheader("📅 近期除權息／財報")
-        if events:
-            for k, v in events:
-                st.markdown(f"- **{k}**：{v}")
-        else:
-            st.caption("目前無公布資料。")
-
-        st.subheader("🔥 波動關鍵字熱度")
-        counter = Counter((k, g) for n in news for k, g in n["keywords"])
-        if counter:
-            st.markdown(" ".join(
-                f":{KEYWORD_GROUPS[g][0]}-badge[{k} ×{c}]" for (k, g), c in counter.most_common()
-            ))
-            hot = sum(1 for n in news if n["keywords"])
-            st.caption(f"{len(news)} 則新聞中有 {hot} 則含波動關鍵字。")
-        else:
-            st.caption("最新新聞中未出現波動關鍵字。")
-        st.caption("　".join(f":{c}-badge[{g}]" for g, (c, _) in KEYWORD_GROUPS.items()))
-
-    with n_col:
-        st.subheader(f"🗞️ 最新 {len(news)} 則相關新聞")
-        if not news:
-            st.warning("暫時抓不到新聞，請稍後再試。")
-        render_news(news)
-
-# =====================================================================
-# 產業願景與未來性評估
-# =====================================================================
-with tab_long:
-    is_etf = fund.get("quoteType") == "ETF"
-    st.subheader("🏭 產業定位與基本面")
-    if is_etf:
-        st.info("這是 ETF，沒有單一公司的財務數據；AI 會改以追蹤指數與主要成分股的產業結構評估。")
-    s1, s2, s3 = st.columns([1, 1.6, 1])
-    s1.metric("所屬板塊（sector）", fund.get("sector") or "無資料")
-    s2.metric("細分產業（industry）", fund.get("industry") or "無資料")
-    cap = fund.get("marketCap")
-    s3.metric("市值", f"{cap / 1e8:,.0f} 億" if isinstance(cap, (int, float)) else "無資料")
-
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("本益比（TTM）", fmt_num(fund.get("trailingPE")))
-    m2.metric("預估本益比", fmt_num(fund.get("forwardPE")))
-    m3.metric("營收成長率（YoY）", fmt_pct(fund.get("revenueGrowth")))
-    m4.metric("毛利率", fmt_pct(fund.get("grossMargins")))
-    m5.metric("ROE", fmt_pct(fund.get("returnOnEquity")))
-
-    pe, growth = fund.get("trailingPE"), fund.get("revenueGrowth")
-    if isinstance(pe, (int, float)) and isinstance(growth, (int, float)) and growth > 0:
-        peg = pe / (growth * 100)
-        verdict = "偏便宜" if peg < 1 else "大致合理" if peg <= 2 else "偏貴，股價可能已提前反映成長"
-        st.markdown(f"**估值溫度計**：本益比 ÷ 營收成長率(%) ≈ **{peg:.2f}**（{verdict}）")
-        st.caption("以營收成長近似獲利成長的簡化 PEG：< 1 偏便宜、1～2 合理、> 2 偏貴。僅供快速篩選參考。")
-    elif not is_etf:
-        st.caption("營收成長率為負或資料不足，無法計算估值溫度計。")
-
-    if fund.get("longBusinessSummary"):
-        with st.expander("📄 公司簡介（Yahoo Finance 英文原文）"):
-            st.write(fund["longBusinessSummary"])
-
-    st.subheader("📡 中長線產業趨勢新聞")
-    st.caption(f"搜尋關鍵字：{topic}（近 30 天優先）")
-    if industry_news:
-        render_news(industry_news)
-    else:
-        st.warning("暫時抓不到產業趨勢新聞，請稍後再試。")
-
-    st.subheader("⭐ 四大維度星等評估")
-    st.markdown(
-        "- (1) 產業生命週期與成長動能\n"
-        "- (2) 公司競爭護城河與市場地位\n"
-        "- (3) 基本面估值與成長匹配度\n"
-        "- (4) 中長線結構性風險\n\n"
-        "以上四項的 1～5 星評級與說明，以及「短線買賣點 × 長線產業願景」綜合結論，"
-        "請按頁面下方的 **🚀 一鍵啟動 AI 綜合買賣點分析** 產生。"
-    )
 
 # =====================================================================
 # 全市場潛力股海選 Top 10
@@ -1242,7 +1056,7 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
         in_wl = sym in st.session_state.watchlist
         b1.button("✅ 已在自選股" if in_wl else "➕ 加入我的自選股", key=f"pick_add_{sym}",
                   on_click=add_stock, args=(sym,), disabled=in_wl, width="stretch")
-        b2.button("📈 查看完整分析", key=f"pick_view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+        b2.button("🔎 深入分析此股", key=f"pick_view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
 
 
 def chip(text: str, color: str, light: bool = False) -> str:
@@ -1258,8 +1072,11 @@ def md_escape_keep(text: str) -> str:
     return text.replace("$", r"\$").replace("*", r"\*")
 
 
-with tab_scan:
-    st.subheader("🔍 台股全市場動態海選 Top 10 潛力股")
+# =====================================================================
+# 頁面：🔍 全市場 Top 10 潛力股雷達
+# =====================================================================
+def page_scan() -> None:
+    st.title("🔍 全市場 Top 10 潛力股雷達")
     st.caption("資料來源：證交所 OpenAPI（STOCK_DAY_ALL、BWIBBU_ALL）＋櫃買中心 OpenAPI 每日盤後總表，"
                f"只保留純 4 碼普通股、日成交量 ≥ {ms.MIN_LOTS:,} 張；AI 說明受防幻覺規則約束並經程式二次查核。")
     strategy = st.radio("選股策略", list(ms.STRATEGIES), horizontal=True, key="screen_strategy")
@@ -1314,128 +1131,365 @@ with tab_scan:
         st.caption("⚠️ 量化分數與 AI 說明皆依官方盤後資料與公開新聞標題產生，可能有延遲或遺漏；"
                    "本網站數據與 AI 分析僅供研究參考，不構成任何投資建議。")
 
+
 # =====================================================================
-# 未來走勢模擬與全劇本推演
+# AI 分析區塊（個股工作區子分頁共用）
 # =====================================================================
-with tab_sim:
-    st.subheader("🎲 蒙地卡羅千次股價模擬")
-    st.caption("以過去 1 年日報酬率與波動率，用幾何布朗運動（GBM）模擬大量未來股價路徑，"
-               "估計各價位與劇本的發生機率。")
-    o1, o2, o3 = st.columns([1, 1, 1.4])
-    sim_days = o1.select_slider("模擬天數（交易日）", options=[30, 60, 90], value=30)
-    sim_n = o2.select_slider("模擬次數", options=[500, 1000, 2000, 5000], value=1000)
-    drift_mode = o3.radio("漂移假設", ["歷史漂移", "零漂移（保守）"], horizontal=True,
-                          help="歷史漂移：沿用過去 1 年平均報酬，強勢股會偏樂觀。"
-                               "零漂移：只保留波動，適合檢視純風險。")
-    zero_drift = drift_mode != "歷史漂移"
-
-    params, paths, summ = run_monte_carlo(symbol, full["Close"], float(support), float(resistance),
-                                          sim_days, sim_n, zero_drift)
-    s0 = summ["s0"]
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(f"{sim_days} 日後上漲機率", f"{summ['prob_up'] * 100:.1f}%",
-              f"解析解 {summ['prob_up_theory'] * 100:.1f}%", delta_color="off")
-    k2.metric("突破 20 日壓力機率", f"{summ['prob_touch_resistance'] * 100:.1f}%",
-              f"壓力 {summ['resistance']:,.2f}", delta_color="off",
-              help="模擬期間內任一天觸及壓力價的路徑比例；到期仍站上壓力的機率為 "
-                   f"{summ['prob_close_above_resistance'] * 100:.1f}%。")
-    k3.metric("跌破 20 日支撐機率", f"{summ['prob_touch_support'] * 100:.1f}%",
-              f"支撐 {summ['support']:,.2f}", delta_color="off",
-              help="模擬期間內任一天觸及支撐價的路徑比例；到期仍在支撐之下的機率為 "
-                   f"{summ['prob_close_below_support'] * 100:.1f}%。")
-    k4.metric("95% VaR 最壞情況價格", f"{summ['var95_price']:,.2f}",
-              f"{summ['var95_pct'] * 100:+.1f}%", delta_color="inverse",
-              help=f"有 95% 的模擬路徑到期價格高於此價；最差 5% 情境的平均價（CVaR）為 {summ['cvar95_price']:,.2f}。")
-
-    st.plotly_chart(fan_chart(full, paths, summ), width="stretch")
-
-    h_col, s_col = st.columns([1.3, 1])
-    with h_col:
-        st.plotly_chart(final_hist_chart(paths, summ), width="stretch")
-    with s_col:
-        st.markdown("**模擬參數與分位數**")
-        drift_text = "0%（零漂移）" if zero_drift else f"{params['ann_return'] * 100:+.1f}%"
-        st.markdown(
-            f"- 年化報酬（漂移）：{drift_text}"
-            f"｜年化波動率：{params['ann_vol'] * 100:.1f}%\n"
-            f"- 偏態 {params['skew']:+.2f}｜超額峰度 {params['kurtosis']:.2f}"
-            f"{'（肥尾明顯，極端行情可能被低估）' if params['kurtosis'] > 1 else ''}\n"
-            f"- 🔻 悲觀 P10：**{summ['p10']:,.2f}**（{(summ['p10'] / s0 - 1) * 100:+.1f}%）\n"
-            f"- ⚖️ 基準 P50：**{summ['p50']:,.2f}**（{(summ['p50'] / s0 - 1) * 100:+.1f}%）\n"
-            f"- 🔺 樂觀 P90：**{summ['p90']:,.2f}**（{(summ['p90'] / s0 - 1) * 100:+.1f}%）"
-        )
-
-    st.markdown("**📊 模擬劇本基準機率**（依到期報酬切分，AI 推演以此為錨點）")
-    sc_cols = st.columns(4)
-    for col, sc in zip(sc_cols, summ["scenarios"]):
-        with col.container(border=True):
-            st.markdown(f"**{sc['name']}**")
-            st.markdown(f"<div style='font-size:1.6rem;font-weight:600'>{sc['prob'] * 100:.1f}%</div>",
-                        unsafe_allow_html=True)
-            st.caption(f"到期價 {mc.scenario_range_text(sc)}")
-    st.caption(f"切分方式：以期間波動 σ_T（{params['ann_vol'] * np.sqrt(sim_days / 252) * 100:.1f}%）為單位，"
-               "≥ +1σ 極度樂觀、+0.3σ～+1σ 溫和偏多、±0.3σ 內區間震盪、≤ −0.3σ 悲觀回檔。")
-
-    st.divider()
-    st.subheader("🧠 AI 多角度全可能性劇本推演")
-    st.caption("🐂 多頭分析師 × 🐻 空頭風險官 × 🌏 宏觀總經觀察家，三輪推演後輸出 4 種劇本矩陣表。")
-    sim_ai_key = (symbol, str(full.index[-1].date()), sim_days, sim_n, zero_drift)
+def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) -> None:
+    ai_key = (args["symbol"], str(args["df"].index[-1].date()))
     if not api_key:
-        st.info("填入 Gemini API Key 後即可啟動 AI 全可能性劇本推演。")
-    elif st.button("🎯 啟動 AI 全可能性劇本推演", type="primary"):
-        tech_lines = [
-            f"MA5 {last['MA5']:,.2f}、MA20 {last['MA20']:,.2f}、MA60 {last['MA60']:,.2f}",
-            f"RSI(14) {last['RSI']:.1f}；MACD DIF {last['DIF']:.2f}／訊號線 {last['DEA']:.2f}",
-            f"近 20 日支撐 {support:,.2f}、壓力 {resistance:,.2f}；量比 {vol_ratio:.2f}",
-            f"系統趨勢評分 {score}/100（{label}）",
-        ]
-        fundamental_lines = [
-            f"產業：{fund.get('sector') or '無資料'}／{fund.get('industry') or '無資料'}",
-            f"本益比 TTM {fmt_num(fund.get('trailingPE'))}、預估 {fmt_num(fund.get('forwardPE'))}",
-            f"營收成長 {fmt_pct(fund.get('revenueGrowth'))}、毛利率 {fmt_pct(fund.get('grossMargins'))}、"
-            f"ROE {fmt_pct(fund.get('returnOnEquity'))}",
-        ]
-        prompt = mc.build_scenario_prompt(
-            name, symbol, drift_mode, params, summ, tech_lines, fundamental_lines,
-            [f"{fmt_time(n['published'])} {n['title']}" for n in news],
-            [f"{fmt_time(n['published'])} {n['title']}" for n in industry_news],
-        )
-        with st.spinner(f"Gemini（{model}）三方推演中，約需 30–90 秒…"):
-            try:
-                st.session_state["sim_ai"] = {"key": sim_ai_key, "text": run_gemini(api_key, model, prompt)}
-            except Exception as e:
-                st.error(f"AI 推演失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
-    sim_ai = st.session_state.get("sim_ai")
-    if sim_ai and sim_ai["key"] == sim_ai_key:
-        with st.container(border=True):
-            st.markdown(sim_ai["text"].replace("$", r"\$"))
-
-    st.caption("⚠️ 蒙地卡羅模擬假設報酬服從常態分配並以歷史波動外推，無法預測黑天鵝事件；"
-               "機率僅代表模型情境，非實際預測。")
-
-# =====================================================================
-# AI 綜合分析（短線買賣點 × 產業願景）
-# =====================================================================
-st.divider()
-st.header("🤖 AI 綜合解讀：短線買賣點 × 產業願景")
-ai_key = (symbol, str(full.index[-1].date()))
-if not api_key:
-    st.info("在左側邊欄填入免費的 Gemini API Key（https://aistudio.google.com/apikey），即可解鎖 AI 綜合解讀。")
-else:
-    st.caption("AI 會綜合：最新 10 則個股新聞、技術指標與支撐壓力、基本面數據、5 則產業趨勢新聞。")
-    if st.button("🚀 一鍵啟動 AI 綜合買賣點分析", type="primary"):
-        prompt = build_prompt(name, symbol, full, change, pct, support, resistance, vol_ratio,
-                              score, label, factors, events, news, fund, topic, industry_news)
+        st.info("在左側邊欄填入免費的 Gemini API Key（https://aistudio.google.com/apikey），即可解鎖 AI 分析。")
+        return
+    if st.button(button_label, type="primary", key=f"btn_{state_key}"):
+        prompt = build_prompt(**args, mode=mode)
         with st.spinner(f"Gemini（{model}）分析中，約需 20–60 秒…"):
             try:
-                st.session_state["ai_result"] = {"key": ai_key, "text": run_gemini(api_key, model, prompt)}
+                st.session_state[state_key] = {"key": ai_key, "text": run_gemini(api_key, model, prompt)}
             except Exception as e:
                 st.error(f"AI 分析失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
-    result = st.session_state.get("ai_result")
+    result = st.session_state.get(state_key)
     if result and result["key"] == ai_key:
         with st.container(border=True):
             st.markdown(result["text"].replace("$", r"\$"))
+
+
+# =====================================================================
+# 頁面：📈 個股深度分析工作區
+# =====================================================================
+def page_stock() -> None:
+    if not symbol:
+        st.info("請在左側輸入股票代號。")
+        st.stop()
+
+    with st.spinner("載入股價資料中…"):
+        df, full = load_history(symbol, period)
+
+    if df.empty or len(full) < 60:
+        st.error(f"找不到 {symbol} 的足夠資料，請確認代號是否正確（例如 2330.TW、6488.TWO）。")
+        st.stop()
+
+    name = load_name(symbol)
+
+    # =====================================================================
+    # 頂部資訊卡
+    # =====================================================================
+    last, prev = full.iloc[-1], full.iloc[-2]
+    change = last["Close"] - prev["Close"]
+    pct = change / prev["Close"] * 100
+    color = UP_COLOR if change > 0 else DOWN_COLOR if change < 0 else "#757575"
+    arrow = "▲" if change > 0 else "▼" if change < 0 else "－"
+
+    recent = full.iloc[-20:]
+    support, resistance = recent["Low"].min(), recent["High"].max()
+    vol_ratio = last["Volume"] / full["Volume"].iloc[-21:-1].mean()
+
+    st.title(f"📈 個股深度分析工作區：{name}（{symbol}）")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("股票", name, symbol)
+    c2.metric("最新收盤價", f"{last['Close']:,.2f}", f"資料日期 {full.index[-1]:%Y-%m-%d}", delta_color="off")
+    c3.markdown(big_number("漲跌金額", f"{arrow} {abs(change):,.2f}", color), unsafe_allow_html=True)
+    c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
+
+    # =====================================================================
+    # 資料蒐集（兩個分頁與 AI 共用）
+    # =====================================================================
+    with st.spinner("蒐集最新新聞、事件與產業資料中…"):
+        news = collect_news(symbol, name)
+        events = fetch_events(symbol)
+        fund = fetch_fundamentals(symbol)
+        topic = industry_topic(symbol, name, fund)
+        industry_news = collect_industry_news(topic, news)
+
+    score, factors = score_signals(full)
+    label, label_color = score_label(score)
+    buys, risks = trade_points(full, support, resistance)
+    ai_args = dict(name=name, symbol=symbol, df=full, change=change, pct=pct, support=support,
+                   resistance=resistance, vol_ratio=vol_ratio, score=score, label=label, factors=factors,
+                   events=events, news=news, fund=fund, topic=topic, industry_news=industry_news)
+
+    # 子分頁開啟狀態會被記住：按下 AI／模擬按鈕重新整理後仍停留在同一分頁，且只渲染目前開啟的分頁
+    t_chart, t_vision, t_sim = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
+    if t_chart.open:
+        with t_chart:
+            # =====================================================================
+            # 多空訊號儀表板
+            # =====================================================================
+            st.subheader("🎯 量化技術面買賣點分析")
+
+            g_col, f_col = st.columns([1, 1.3])
+            with g_col:
+                gauge = go.Figure(go.Indicator(
+                    mode="gauge+number",
+                    value=score,
+                    number={"suffix": " 分"},
+                    title={"text": f"多空趨勢評分：<b style='color:{label_color}'>{label}</b>"},
+                    gauge={
+                        "axis": {"range": [0, 100]},
+                        "bar": {"color": "#424242", "thickness": 0.25},
+                        "steps": [
+                            {"range": [0, 30], "color": "#a5d6a7"},
+                            {"range": [30, 45], "color": "#dcedc8"},
+                            {"range": [45, 55], "color": "#eeeeee"},
+                            {"range": [55, 70], "color": "#ffcdd2"},
+                            {"range": [70, 100], "color": "#ef9a9a"},
+                        ],
+                    },
+                ))
+                gauge.update_layout(height=280, margin=dict(l=20, r=20, t=60, b=10))
+                st.plotly_chart(gauge, width="stretch")
+            with f_col:
+                st.markdown("**評分依據**（基準 50 分）")
+                st.dataframe(
+                    pd.DataFrame(factors, columns=["項目", "狀態", "加減分"]),
+                    hide_index=True, width="stretch",
+                )
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("20 日支撐", f"{support:,.2f}")
+                k2.metric("20 日壓力", f"{resistance:,.2f}")
+                k3.metric("MA60", f"{last['MA60']:,.2f}")
+                k4.metric("量比", f"{vol_ratio:.2f}")
+
+            b_col, r_col = st.columns(2)
+            with b_col:
+                st.markdown(f"<h4 style='color:{UP_COLOR}'>📈 偏多觀察點（買點參考）</h4>", unsafe_allow_html=True)
+                st.markdown("\n".join(f"- {b}" for b in buys))
+            with r_col:
+                st.markdown(f"<h4 style='color:{DOWN_COLOR}'>⚠️ 風險警示點（賣點／停損參考）</h4>", unsafe_allow_html=True)
+                st.markdown("\n".join(f"- {r}" for r in risks))
+
+            # =====================================================================
+            # 技術線圖：K 線 + 均線 + 成交量 + RSI + MACD
+            # =====================================================================
+            st.subheader("📊 技術線圖")
+            fig = make_subplots(
+                rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+                row_heights=[0.5, 0.15, 0.17, 0.18],
+                subplot_titles=("", "成交量（張）", "RSI (14)", "MACD (12, 26, 9)"),
+            )
+            fig.add_trace(go.Candlestick(
+                x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="K 線",
+                increasing=dict(line=dict(color=UP_COLOR), fillcolor=UP_COLOR),
+                decreasing=dict(line=dict(color=DOWN_COLOR), fillcolor=DOWN_COLOR),
+            ), row=1, col=1)
+            for col, c in (("MA5", "#fb8c00"), ("MA20", "#1e88e5"), ("MA60", "#8e24aa")):
+                fig.add_trace(go.Scatter(x=df.index, y=df[col], name=col, line=dict(color=c, width=1.5)), row=1, col=1)
+            fig.add_hline(y=support, line_dash="dot", line_color=DOWN_COLOR, row=1, col=1,
+                          annotation_text=f"支撐 {support:,.2f}", annotation_position="bottom left")
+            fig.add_hline(y=resistance, line_dash="dot", line_color=UP_COLOR, row=1, col=1,
+                          annotation_text=f"壓力 {resistance:,.2f}", annotation_position="top left")
+
+            vol_colors = [UP_COLOR if c >= o else DOWN_COLOR for o, c in zip(df["Open"], df["Close"])]
+            fig.add_trace(go.Bar(x=df.index, y=df["Volume"] / 1000, name="成交量", marker_color=vol_colors,
+                                 showlegend=False), row=2, col=1)
+
+            fig.add_trace(go.Scatter(x=df.index, y=df["RSI"], name="RSI(14)", line=dict(color="#6d4c41", width=1.5),
+                                     showlegend=False), row=3, col=1)
+            fig.add_hline(y=70, line_dash="dash", line_color=UP_COLOR, row=3, col=1, annotation_text="超買 70")
+            fig.add_hline(y=30, line_dash="dash", line_color=DOWN_COLOR, row=3, col=1, annotation_text="超賣 30")
+
+            hist_colors = [UP_COLOR if h >= 0 else DOWN_COLOR for h in df["HIST"]]
+            fig.add_trace(go.Bar(x=df.index, y=df["HIST"], name="MACD 柱", marker_color=hist_colors,
+                                 showlegend=False), row=4, col=1)
+            fig.add_trace(go.Scatter(x=df.index, y=df["DIF"], name="DIF", line=dict(color="#fb8c00", width=1.3),
+                                     showlegend=False), row=4, col=1)
+            fig.add_trace(go.Scatter(x=df.index, y=df["DEA"], name="訊號線", line=dict(color="#1e88e5", width=1.3),
+                                     showlegend=False), row=4, col=1)
+
+            fig.update_layout(
+                height=900, xaxis_rangeslider_visible=False, hovermode="x unified",
+                legend=dict(orientation="h", y=1.03, x=0), margin=dict(l=10, r=10, t=30, b=10),
+            )
+            fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
+            fig.update_yaxes(range=[0, 100], row=3, col=1)
+            st.plotly_chart(fig, width="stretch")
+
+            # =====================================================================
+            # 新聞波動雷達
+            # =====================================================================
+            st.subheader("📰 新聞波動雷達")
+
+            n_col, e_col = st.columns([2, 1])
+            with e_col:
+                st.subheader("📅 近期除權息／財報")
+                if events:
+                    for k, v in events:
+                        st.markdown(f"- **{k}**：{v}")
+                else:
+                    st.caption("目前無公布資料。")
+
+                st.subheader("🔥 波動關鍵字熱度")
+                counter = Counter((k, g) for n in news for k, g in n["keywords"])
+                if counter:
+                    st.markdown(" ".join(
+                        f":{KEYWORD_GROUPS[g][0]}-badge[{k} ×{c}]" for (k, g), c in counter.most_common()
+                    ))
+                    hot = sum(1 for n in news if n["keywords"])
+                    st.caption(f"{len(news)} 則新聞中有 {hot} 則含波動關鍵字。")
+                else:
+                    st.caption("最新新聞中未出現波動關鍵字。")
+                st.caption("　".join(f":{c}-badge[{g}]" for g, (c, _) in KEYWORD_GROUPS.items()))
+
+            with n_col:
+                st.subheader(f"🗞️ 最新 {len(news)} 則相關新聞")
+                if not news:
+                    st.warning("暫時抓不到新聞，請稍後再試。")
+                render_news(news)
+
+            st.subheader("🤖 AI 三輪多空辯論・買賣點裁決")
+            st.caption("🐂 多方 vs 🐻 空方三輪辯論（立論 → 交叉反駁 → 最終陳述），再由 ⚖️ 裁判依最新 10 則新聞、"
+                       "技術指標與支撐壓力裁決短線與波段買賣點。")
+            render_ai_block("ai_trade", "🚀 啟動 AI 三輪多空辯論", "trade", ai_args)
+    if t_vision.open:
+        with t_vision:
+            is_etf = fund.get("quoteType") == "ETF"
+            st.subheader("🏭 產業定位與基本面")
+            if is_etf:
+                st.info("這是 ETF，沒有單一公司的財務數據；AI 會改以追蹤指數與主要成分股的產業結構評估。")
+            s1, s2, s3 = st.columns([1, 1.6, 1])
+            s1.metric("所屬板塊（sector）", fund.get("sector") or "無資料")
+            s2.metric("細分產業（industry）", fund.get("industry") or "無資料")
+            cap = fund.get("marketCap")
+            s3.metric("市值", f"{cap / 1e8:,.0f} 億" if isinstance(cap, (int, float)) else "無資料")
+
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("本益比（TTM）", fmt_num(fund.get("trailingPE")))
+            m2.metric("預估本益比", fmt_num(fund.get("forwardPE")))
+            m3.metric("營收成長率（YoY）", fmt_pct(fund.get("revenueGrowth")))
+            m4.metric("毛利率", fmt_pct(fund.get("grossMargins")))
+            m5.metric("ROE", fmt_pct(fund.get("returnOnEquity")))
+
+            pe, growth = fund.get("trailingPE"), fund.get("revenueGrowth")
+            if isinstance(pe, (int, float)) and isinstance(growth, (int, float)) and growth > 0:
+                peg = pe / (growth * 100)
+                verdict = "偏便宜" if peg < 1 else "大致合理" if peg <= 2 else "偏貴，股價可能已提前反映成長"
+                st.markdown(f"**估值溫度計**：本益比 ÷ 營收成長率(%) ≈ **{peg:.2f}**（{verdict}）")
+                st.caption("以營收成長近似獲利成長的簡化 PEG：< 1 偏便宜、1～2 合理、> 2 偏貴。僅供快速篩選參考。")
+            elif not is_etf:
+                st.caption("營收成長率為負或資料不足，無法計算估值溫度計。")
+
+            if fund.get("longBusinessSummary"):
+                with st.expander("📄 公司簡介（Yahoo Finance 英文原文）"):
+                    st.write(fund["longBusinessSummary"])
+
+            st.subheader("📡 中長線產業趨勢新聞")
+            st.caption(f"搜尋關鍵字：{topic}（近 30 天優先）")
+            if industry_news:
+                render_news(industry_news)
+            else:
+                st.warning("暫時抓不到產業趨勢新聞，請稍後再試。")
+
+            st.subheader("🤖 AI 產業願景四維度護城河評級")
+            st.caption("AI 綜合基本面數據、5 則產業趨勢新聞與公司簡介，對 (1) 產業生命週期與成長動能、(2) 競爭護城河與市場地位、"
+                       "(3) 估值與成長匹配度、(4) 中長線結構性風險 各給 1～5 星，並做出短線 × 長線綜合結論。")
+            render_ai_block("ai_vision", "🚀 啟動 AI 四維度護城河評級", "vision", ai_args)
+    if t_sim.open:
+        with t_sim:
+            st.subheader("🎲 蒙地卡羅千次股價模擬")
+            st.caption("以過去 1 年日報酬率與波動率，用幾何布朗運動（GBM）模擬大量未來股價路徑，"
+                       "估計各價位與劇本的發生機率。")
+            o1, o2, o3 = st.columns([1, 1, 1.4])
+            sim_days = o1.select_slider("模擬天數（交易日）", options=[30, 60, 90], value=30)
+            sim_n = o2.select_slider("模擬次數", options=[500, 1000, 2000, 5000], value=1000)
+            drift_mode = o3.radio("漂移假設", ["歷史漂移", "零漂移（保守）"], horizontal=True,
+                                  help="歷史漂移：沿用過去 1 年平均報酬，強勢股會偏樂觀。"
+                                       "零漂移：只保留波動，適合檢視純風險。")
+            zero_drift = drift_mode != "歷史漂移"
+
+            params, paths, summ = run_monte_carlo(symbol, full["Close"], float(support), float(resistance),
+                                                  sim_days, sim_n, zero_drift)
+            s0 = summ["s0"]
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric(f"{sim_days} 日後上漲機率", f"{summ['prob_up'] * 100:.1f}%",
+                      f"解析解 {summ['prob_up_theory'] * 100:.1f}%", delta_color="off")
+            k2.metric("突破 20 日壓力機率", f"{summ['prob_touch_resistance'] * 100:.1f}%",
+                      f"壓力 {summ['resistance']:,.2f}", delta_color="off",
+                      help="模擬期間內任一天觸及壓力價的路徑比例；到期仍站上壓力的機率為 "
+                           f"{summ['prob_close_above_resistance'] * 100:.1f}%。")
+            k3.metric("跌破 20 日支撐機率", f"{summ['prob_touch_support'] * 100:.1f}%",
+                      f"支撐 {summ['support']:,.2f}", delta_color="off",
+                      help="模擬期間內任一天觸及支撐價的路徑比例；到期仍在支撐之下的機率為 "
+                           f"{summ['prob_close_below_support'] * 100:.1f}%。")
+            k4.metric("95% VaR 最壞情況價格", f"{summ['var95_price']:,.2f}",
+                      f"{summ['var95_pct'] * 100:+.1f}%", delta_color="inverse",
+                      help=f"有 95% 的模擬路徑到期價格高於此價；最差 5% 情境的平均價（CVaR）為 {summ['cvar95_price']:,.2f}。")
+
+            st.plotly_chart(fan_chart(full, paths, summ), width="stretch")
+
+            h_col, s_col = st.columns([1.3, 1])
+            with h_col:
+                st.plotly_chart(final_hist_chart(paths, summ), width="stretch")
+            with s_col:
+                st.markdown("**模擬參數與分位數**")
+                drift_text = "0%（零漂移）" if zero_drift else f"{params['ann_return'] * 100:+.1f}%"
+                st.markdown(
+                    f"- 年化報酬（漂移）：{drift_text}"
+                    f"｜年化波動率：{params['ann_vol'] * 100:.1f}%\n"
+                    f"- 偏態 {params['skew']:+.2f}｜超額峰度 {params['kurtosis']:.2f}"
+                    f"{'（肥尾明顯，極端行情可能被低估）' if params['kurtosis'] > 1 else ''}\n"
+                    f"- 🔻 悲觀 P10：**{summ['p10']:,.2f}**（{(summ['p10'] / s0 - 1) * 100:+.1f}%）\n"
+                    f"- ⚖️ 基準 P50：**{summ['p50']:,.2f}**（{(summ['p50'] / s0 - 1) * 100:+.1f}%）\n"
+                    f"- 🔺 樂觀 P90：**{summ['p90']:,.2f}**（{(summ['p90'] / s0 - 1) * 100:+.1f}%）"
+                )
+
+            st.markdown("**📊 模擬劇本基準機率**（依到期報酬切分，AI 推演以此為錨點）")
+            sc_cols = st.columns(4)
+            for col, sc in zip(sc_cols, summ["scenarios"]):
+                with col.container(border=True):
+                    st.markdown(f"**{sc['name']}**")
+                    st.markdown(f"<div style='font-size:1.6rem;font-weight:600'>{sc['prob'] * 100:.1f}%</div>",
+                                unsafe_allow_html=True)
+                    st.caption(f"到期價 {mc.scenario_range_text(sc)}")
+            st.caption(f"切分方式：以期間波動 σ_T（{params['ann_vol'] * np.sqrt(sim_days / 252) * 100:.1f}%）為單位，"
+                       "≥ +1σ 極度樂觀、+0.3σ～+1σ 溫和偏多、±0.3σ 內區間震盪、≤ −0.3σ 悲觀回檔。")
+
+            st.divider()
+            st.subheader("🧠 AI 多角度全可能性劇本推演")
+            st.caption("🐂 多頭分析師 × 🐻 空頭風險官 × 🌏 宏觀總經觀察家，三輪推演後輸出 4 種劇本矩陣表。")
+            sim_ai_key = (symbol, str(full.index[-1].date()), sim_days, sim_n, zero_drift)
+            if not api_key:
+                st.info("填入 Gemini API Key 後即可啟動 AI 全可能性劇本推演。")
+            elif st.button("🎯 啟動 AI 全可能性劇本推演", type="primary"):
+                tech_lines = [
+                    f"MA5 {last['MA5']:,.2f}、MA20 {last['MA20']:,.2f}、MA60 {last['MA60']:,.2f}",
+                    f"RSI(14) {last['RSI']:.1f}；MACD DIF {last['DIF']:.2f}／訊號線 {last['DEA']:.2f}",
+                    f"近 20 日支撐 {support:,.2f}、壓力 {resistance:,.2f}；量比 {vol_ratio:.2f}",
+                    f"系統趨勢評分 {score}/100（{label}）",
+                ]
+                fundamental_lines = [
+                    f"產業：{fund.get('sector') or '無資料'}／{fund.get('industry') or '無資料'}",
+                    f"本益比 TTM {fmt_num(fund.get('trailingPE'))}、預估 {fmt_num(fund.get('forwardPE'))}",
+                    f"營收成長 {fmt_pct(fund.get('revenueGrowth'))}、毛利率 {fmt_pct(fund.get('grossMargins'))}、"
+                    f"ROE {fmt_pct(fund.get('returnOnEquity'))}",
+                ]
+                prompt = mc.build_scenario_prompt(
+                    name, symbol, drift_mode, params, summ, tech_lines, fundamental_lines,
+                    [f"{fmt_time(n['published'])} {n['title']}" for n in news],
+                    [f"{fmt_time(n['published'])} {n['title']}" for n in industry_news],
+                )
+                with st.spinner(f"Gemini（{model}）三方推演中，約需 30–90 秒…"):
+                    try:
+                        st.session_state["sim_ai"] = {"key": sim_ai_key, "text": run_gemini(api_key, model, prompt)}
+                    except Exception as e:
+                        st.error(f"AI 推演失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
+            sim_ai = st.session_state.get("sim_ai")
+            if sim_ai and sim_ai["key"] == sim_ai_key:
+                with st.container(border=True):
+                    st.markdown(sim_ai["text"].replace("$", r"\$"))
+
+            st.caption("⚠️ 蒙地卡羅模擬假設報酬服從常態分配並以歷史波動外推，無法預測黑天鵝事件；"
+                       "機率僅代表模型情境，非實際預測。")
+
+
+# =====================================================================
+# 頁面路由
+# =====================================================================
+if st.session_state.nav_page == PAGE_SCAN:
+    page_scan()
+elif st.session_state.nav_page == PAGE_BOARD:
+    page_board()
+else:
+    page_stock()
 
 # =====================================================================
 # 免責聲明
