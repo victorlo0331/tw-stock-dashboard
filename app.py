@@ -28,7 +28,7 @@ COMMON_STOCKS = {
 
 PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
-GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-pro"]
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro"]
 
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
 KEYWORD_GROUPS = {
@@ -366,6 +366,15 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 """
 
 
+def backend_api_key() -> str:
+    """優先讀 st.secrets，其次環境變數；都沒有則回傳空字串。"""
+    try:
+        key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:  # 沒有 secrets.toml 時存取 st.secrets 會拋錯
+        key = ""
+    return str(key or os.environ.get("GEMINI_API_KEY", "")).strip()
+
+
 def run_gemini(api_key: str, model: str, prompt: str) -> str:
     from google import genai
     from google.genai import types
@@ -410,14 +419,22 @@ with st.sidebar:
 
     st.divider()
     st.header("🤖 AI 設定")
-    api_key = st.text_input(
-        "Gemini API Key", type="password", value=os.environ.get("GEMINI_API_KEY", ""),
-        help="到 https://aistudio.google.com/apikey 免費申請。金鑰只在這次瀏覽工作階段使用，不會被儲存。",
-    )
+    api_key = backend_api_key()
+    if api_key:
+        st.success("🔐 已從後台 Secrets／環境變數讀取 Gemini API Key")
+    else:
+        api_key = st.text_input(
+            "Gemini API Key（備用手動輸入）", type="password",
+            help="到 https://aistudio.google.com/apikey 免費申請。手動輸入的金鑰只在這次瀏覽使用，不會被儲存。",
+        ).strip()
+        st.caption(
+            "💡 建議到後台設定，免每次輸入：本機建立 `.streamlit/secrets.toml` 寫入 "
+            "`GEMINI_API_KEY = \"你的金鑰\"`；部署到 Streamlit Cloud 則在 App settings → Secrets 設定。"
+        )
+        if not api_key:
+            st.info("目前顯示「量化技術面買賣點分析」。\n\n填入免費 Gemini API Key，可解鎖「AI 新聞與買賣點綜合解讀」。")
     with st.expander("進階：選擇 Gemini 模型"):
         model = st.selectbox("模型", GEMINI_MODELS, index=0)
-    if not api_key:
-        st.info("目前顯示「量化技術面買賣點分析」。\n\n填入免費 Gemini API Key，可解鎖「AI 新聞與買賣點綜合解讀」。")
     st.caption("資料來源：Yahoo Finance、Google News（股價約有 15–20 分鐘延遲）")
 
 if symbol and "." not in symbol:  # 只輸入數字時自動補 .TW
