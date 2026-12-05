@@ -190,8 +190,10 @@ def clean_text(text: str) -> str:
 
 
 @st.cache_data(ttl=900, max_entries=50, show_spinner=False)
-def fetch_google_news(query: str, limit: int = 20) -> list[dict]:
-    url = f"https://news.google.com/rss/search?q={quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+def fetch_google_news(query: str, limit: int = 20, lang: str = "zh") -> list[dict]:
+    """Google News RSS。lang="zh"：台灣繁中；lang="en"：美國英文國際財經新聞。"""
+    locale = "hl=en-US&gl=US&ceid=US:en" if lang == "en" else "hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    url = f"https://news.google.com/rss/search?q={quote(query)}&{locale}"
     try:
         feed = feedparser.parse(url)
     except Exception:
@@ -429,6 +431,131 @@ def collect_industry_news(topic: str, exclude: list[dict], limit: int = 5) -> li
 
 
 # =====================================================================
+# 🌐 全球連動：美股／匯率／原油指標 ＋ 國際英文財經新聞
+# =====================================================================
+GLOBAL_TICKERS = {
+    "^SOX": "費城半導體", "^IXIC": "那斯達克", "NVDA": "輝達 NVIDIA",
+    "TSM": "台積電 ADR", "TWD=X": "美元兌台幣", "CL=F": "WTI 原油",
+}
+
+
+@st.cache_data(ttl=1800, max_entries=5, show_spinner=False)
+def load_global_indicators() -> list[dict]:
+    """全球關鍵連動指標最新收盤與漲跌幅（只保留收盤價，讀完即釋放）。"""
+    try:
+        raw = yf.download(list(GLOBAL_TICKERS), period="10d", interval="1d", group_by="ticker",
+                          auto_adjust=False, threads=True, progress=False)
+    except Exception:
+        return []
+    out = []
+    for t, name in GLOBAL_TICKERS.items():
+        try:
+            c = raw[t]["Close"].dropna()
+        except KeyError:
+            continue
+        if len(c) < 2:
+            continue
+        last, prev = float(c.iloc[-1]), float(c.iloc[-2])
+        out.append({"ticker": t, "name": name, "close": last, "pct": (last / prev - 1) * 100,
+                    "date": c.index[-1].strftime("%m/%d")})
+    del raw
+    return out
+
+
+def global_wind(ind: dict) -> tuple[str, int]:
+    """台股角度的順風（+1）／逆風（-1）／持平（0）判讀。"""
+    pct = ind["pct"]
+    if abs(pct) < 0.1:
+        return "持平", 0
+    if ind["ticker"] == "TWD=X":  # 美元兌台幣上升＝台幣貶值，外資匯出壓力
+        return ("台幣貶・資金逆風", -1) if pct > 0 else ("台幣升・資金順風", 1)
+    if ind["ticker"] == "CL=F":   # 油價上漲＝成本與通膨壓力（原物料、航運另論）
+        return ("油價漲・成本逆風", -1) if pct > 0 else ("油價跌・成本順風", 1)
+    return ("順風", 1) if pct > 0 else ("逆風", -1)
+
+
+def global_indicator_lines(inds: list[dict]) -> str:
+    if not inds:
+        return "- （暫時無法取得國際指標）"
+    return "\n".join(f"- {i['name']}（{i['ticker']}）：{i['close']:,.2f}，{i['pct']:+.2f}%"
+                     f"（資料日 {i['date']}；台股角度：{global_wind(i)[0]}）" for i in inds)
+
+
+# 官方產業別／主要業務 → 國際英文新聞關鍵字
+GLOBAL_NEWS_MAP = [
+    (("半導體", "晶圓", "IC 設計", "IC設計"), "TSMC OR NVIDIA OR semiconductor AI", "半導體／AI"),
+    (("電子零組件", "電腦及週邊", "光電", "通信網路", "電子通路", "資訊服務", "其他電子", "伺服器", "AI"),
+     "Apple supply chain OR AI server", "電子供應鏈／AI 伺服器"),
+    (("航運", "貨櫃", "海運"), "global container shipping freight rate", "全球航運運價"),
+    (("鋼鐵", "塑膠", "油電燃氣", "化學", "橡膠", "水泥", "石化", "能源"),
+     "crude oil OR steel price OR Fed rate", "原物料／能源／利率"),
+    (("金融", "保險", "銀行", "證券"), "Fed interest rate OR US Treasury yield", "Fed 利率／美債殖利率"),
+    (("生技", "醫療"), "FDA approval OR biotech stocks", "生技醫療"),
+    (("汽車", "電動車"), "electric vehicle OR auto tariffs", "電動車／汽車關稅"),
+]
+SECTOR_GLOBAL = {
+    "Technology": "Apple supply chain OR AI server", "Financial Services": "Fed interest rate OR US Treasury yield",
+    "Energy": "crude oil OR steel price OR Fed rate", "Basic Materials": "crude oil OR steel price OR Fed rate",
+    "Healthcare": "FDA approval OR biotech stocks",
+}
+DEFAULT_GLOBAL = ("Wall Street stocks OR Fed rate OR Asia markets", "國際總經／美股")
+
+
+def global_news_topic(symbol: str, fund: dict) -> tuple[str, str]:
+    """回傳 (英文搜尋關鍵字, 對應說明)。依序比對：官方產業別 → 主要經營業務 → Yahoo sector。"""
+    if symbol.split(".")[0].startswith("00"):
+        return "TSMC OR Taiwan stocks OR Fed rate", "台股大盤／ETF"
+    off = fund.get("official") or {}
+    for text in (str(off.get("產業別") or ""), str(off.get("主要經營業務") or "")[:300]):
+        for keys, query, label in GLOBAL_NEWS_MAP:
+            if text and any(k in text for k in keys):
+                return query, label
+    for sec, query in SECTOR_GLOBAL.items():
+        if sec == (fund.get("sector") or ""):
+            return query, next((lb for _, q, lb in GLOBAL_NEWS_MAP if q == query), sec)
+    return DEFAULT_GLOBAL
+
+
+def collect_global_news(query: str, limit: int = 6, days: int = 7) -> list[dict]:
+    """近 7 天國際英文財經新聞（保留英文原標題、外媒來源、日期與連結），依 RSS 熱門度排序並去重。"""
+    cutoff = datetime.now(timezone.utc) - pd.Timedelta(days=days)
+    out, seen = [], set()
+    for n in fetch_google_news(f"{query} when:{days}d", limit=40, lang="en"):
+        key = re.sub(r"\W", "", n["title"].lower())[:40]
+        if not n["title"] or key in seen or (n["published"] and n["published"] < cutoff):
+            continue
+        seen.add(key)
+        out.append(n)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def global_news_lines(items: list[dict]) -> str:
+    return "\n".join(f"{i}. {fmt_time(n['published'])}｜{n['source']}｜{n['title']}"
+                     for i, n in enumerate(items, 1)) or "（近 7 天未取得國際英文新聞）"
+
+
+GLOBAL_FORMAT = """
+## 🌍 全球連動與國際消息衝擊評估
+（必填的獨立區塊，只能使用上方「全球關鍵連動指標」與「全球供應鏈與國際總經英文新聞」，禁止捏造外媒內容）
+### 1. 國際外媒重點（翻譯摘要）
+挑選 2～4 則最關鍵的英文新聞，各用 1～2 句繁體中文摘要，並標註出處，格式：【國際新聞依據：來源《英文原標題》】
+### 2. 傳導路徑分析
+具體說明這些國際事件、美股科技巨頭（NVDA、TSM ADR 等）表現、費半／那斯達克走勢、Fed 利率或美元兌台幣匯率、油價波動，
+如何透過「供應鏈訂單／資金面（外資）／匯率／原物料成本」傳導到這檔台股，並判斷整體是順風或逆風。
+### 3. 對買賣點與止盈停損的影響
+說明國際因素是否需要調整上述買點、止盈目標或停損防線（例如費半重挫時提早執行移動停利）。
+若國際新聞不足，請明說並只依指標分析。"""
+
+
+def global_prompt_block(inds: list[dict], g_news: list[dict], g_topic: str) -> str:
+    return (f"【🌐 全球關鍵連動指標（最新交易日漲跌幅）】\n{global_indicator_lines(inds)}\n\n"
+            f"【🌐 全球供應鏈與國際總經英文新聞】（近 7 天，搜尋關鍵字：{g_topic}；時間｜外媒來源｜英文原標題）\n"
+            f"{global_news_lines(g_news)}")
+
+
+# =====================================================================
 # 技術指標與訊號
 # =====================================================================
 def compute_rsi(close: pd.Series, window: int = 14) -> pd.Series:
@@ -612,7 +739,7 @@ def exit_net(symbol: str, shares: int, avg_cost: float, price: float) -> dict:
 # =====================================================================
 def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
                  score, label, factors, events, news, fund, topic, industry_news, mode: str = "trade",
-                 holding: str | None = None, levels: dict | None = None) -> str:
+                 holding: str | None = None, levels: dict | None = None, global_block: str | None = None) -> str:
     """mode="trade"：三輪多空辯論＋買賣點裁決；mode="vision"：產業願景四維度評級。"""
     last = df.iloc[-1]
     level_block = ("\n【止盈與停損參考價位（程式計算，請引用）】\n" + "\n".join(levels_lines(levels)) + "\n"
@@ -661,10 +788,10 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 
 【中長線產業趨勢新聞】（搜尋關鍵字：{topic}）
 {industry_lines}
-
+{chr(10) + global_block + chr(10) if global_block else ""}
 {DATA_GAP_RULE}
 {chr(10) + holding + chr(10) if holding and mode == "trade" else ""}
-{TRADE_FORMAT if mode == "trade" else VISION_FORMAT}{HOLDING_FORMAT if holding and mode == "trade" else ""}"""
+{TRADE_FORMAT if mode == "trade" else VISION_FORMAT}{GLOBAL_FORMAT if global_block else ""}{HOLDING_FORMAT if holding and mode == "trade" else ""}"""
 
 
 HOLDING_FORMAT = """
@@ -876,6 +1003,43 @@ def render_news(items: list[dict]) -> None:
             f"<span style='opacity:.6;font-size:13px'>{fmt_time(n['published'])}｜{n['source']}</span> {badges}",
             unsafe_allow_html=True,
         )
+
+
+def render_global_news(items: list[dict]) -> None:
+    if not items:
+        st.caption("近 7 天未取得相關國際英文新聞。")
+    for n in items:
+        st.markdown(
+            f"**[{md_escape(n['title'])}]({n['link']})**  \n"
+            f"<span style='opacity:.6;font-size:13px'>{fmt_time(n['published'])}｜🌐 {md_escape(n['source'])}</span>",
+            unsafe_allow_html=True,
+        )
+
+
+def render_global_bar(inds: list[dict]) -> None:
+    """🌐 全球關鍵連動指標橫向列：漲紅跌綠，並標示對台股是順風或逆風。"""
+    if not inds:
+        st.caption("🌐 全球連動指標暫時無法取得（Yahoo Finance），稍後重新整理即可。")
+        return
+    cols = st.columns(len(inds))
+    score = 0
+    for col, i in zip(cols, inds):
+        wind, sign = global_wind(i)
+        score += sign
+        pc = UP_COLOR if i["pct"] > 0 else DOWN_COLOR if i["pct"] < 0 else "#757575"
+        wc = UP_COLOR if sign > 0 else DOWN_COLOR if sign < 0 else "#757575"
+        col.markdown(
+            f"<div style='border:1px solid rgba(128,128,128,.25);border-radius:8px;padding:6px 8px;line-height:1.35'>"
+            f"<div style='font-size:12px;opacity:.7'>{i['name']}</div>"
+            f"<div style='font-size:15px;font-weight:600'>{i['close']:,.2f} "
+            f"<span style='color:{pc};font-size:13px'>{i['pct']:+.2f}%</span></div>"
+            f"<div style='font-size:11.5px;color:{wc}'>{wind}</div></div>",
+            unsafe_allow_html=True,
+        )
+    overall = "整體偏順風 🌤️" if score >= 2 else "整體偏逆風 🌧️" if score <= -2 else "多空交錯 ⛅"
+    st.caption(f"🌐 國際風向球（最新交易日 {inds[0]['date']}，快取 30 分鐘）：順風 {sum(global_wind(i)[1] > 0 for i in inds)}、"
+               f"逆風 {sum(global_wind(i)[1] < 0 for i in inds)} → **{overall}**。"
+               "美元兌台幣上升代表台幣貶值；油價上漲對多數產業為成本壓力。")
 
 
 def md_escape(text: str) -> str:
@@ -1880,6 +2044,7 @@ st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
 def page_board() -> None:
     st.title("⭐ 我的自選股總覽看板")
     st.caption("一覽所有自選股的即時行情與多空燈號；點「🔎 深入分析此股」進入個股深度分析工作區。")
+    render_global_bar(load_global_indicators())
     wl = st.session_state.watchlist
     if not wl:
         st.caption("自選股清單是空的，請在左側邊欄新增。")
@@ -2506,6 +2671,7 @@ def page_stock() -> None:
     c2.metric("最新收盤價", f"{last['Close']:,.2f}", f"資料日期 {full.index[-1]:%Y-%m-%d}", delta_color="off")
     c3.markdown(big_number("漲跌金額", f"{arrow} {abs(change):,.2f}", color), unsafe_allow_html=True)
     c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
+    render_global_bar(load_global_indicators())  # 🌐 國際風向球
 
     # =====================================================================
     # 💰 個人持倉損益儀表板（只有持股時顯示）
@@ -2524,6 +2690,10 @@ def page_stock() -> None:
         fund = fill_fundamentals(fetch_fundamentals(symbol), official_info(symbol))
         topic = industry_topic(symbol, name, fund)
         industry_news = collect_industry_news(topic, news)
+        global_inds = load_global_indicators()
+        g_query, g_label = global_news_topic(symbol, fund)
+        global_news = collect_global_news(g_query)
+    global_block = global_prompt_block(global_inds, global_news, f"{g_label}：{g_query}")
 
     score, factors = score_signals(full)
     label, label_color = score_label(score)
@@ -2537,7 +2707,7 @@ def page_stock() -> None:
     ai_args = dict(name=name, symbol=symbol, df=full, change=change, pct=pct, support=support,
                    resistance=resistance, vol_ratio=vol_ratio, score=score, label=label, factors=factors,
                    events=events, news=news, fund=fund, topic=topic, industry_news=industry_news,
-                   holding=holding_text, levels=levels)
+                   holding=holding_text, levels=levels, global_block=global_block)
 
     # 子分頁開啟狀態會被記住：按下 AI／模擬按鈕重新整理後仍停留在同一分頁，且只渲染目前開啟的分頁
     t_chart, t_vision, t_sim = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
@@ -2660,7 +2830,18 @@ def page_stock() -> None:
             # =====================================================================
             st.subheader("📰 新聞波動雷達")
 
-            n_col, e_col = st.columns([2, 1])
+            tw_col, gl_col = st.columns(2)
+            with tw_col:
+                st.subheader(f"🇹🇼 台灣個股與產業新聞（{len(news)} 則）")
+                if not news:
+                    st.warning("暫時抓不到新聞，請稍後再試。")
+                render_news(news)
+            with gl_col:
+                st.subheader(f"🌐 全球連動與外媒動態（{len(global_news)} 則）")
+                st.caption(f"依產業自動對應國際關鍵字【{g_label}】：`{g_query}`（Google News 美國英文版，近 7 天）")
+                render_global_news(global_news)
+
+            n_col, e_col = st.columns([1, 1])
             with e_col:
                 st.subheader("📅 近期除權息／財報")
                 if events:
@@ -2682,14 +2863,19 @@ def page_stock() -> None:
                 st.caption("　".join(f":{c}-badge[{g}]" for g, (c, _) in KEYWORD_GROUPS.items()))
 
             with n_col:
-                st.subheader(f"🗞️ 最新 {len(news)} 則相關新聞")
-                if not news:
-                    st.warning("暫時抓不到新聞，請稍後再試。")
-                render_news(news)
+                st.subheader("🌍 國際風向摘要")
+                if global_inds:
+                    for i in global_inds:
+                        wind, sign = global_wind(i)
+                        st.markdown(f"- **{i['name']}** {i['pct']:+.2f}% → "
+                                    f"<span style='color:{UP_COLOR if sign > 0 else DOWN_COLOR if sign < 0 else '#757575'}'>"
+                                    f"{wind}</span>", unsafe_allow_html=True)
+                else:
+                    st.caption("暫時無法取得國際指標。")
 
             st.subheader("🤖 AI 三輪多空辯論・買賣點裁決")
             st.caption("🐂 多方 vs 🐻 空方三輪辯論（立論 → 交叉反駁 → 最終陳述），再由 ⚖️ 裁判依最新 10 則新聞、"
-                       "技術指標與支撐壓力裁決短線與波段買賣點。")
+                       "技術指標與支撐壓力裁決短線與波段買賣點；並結合美股指標與外媒新聞輸出「🌍 全球連動與國際消息衝擊評估」。")
             if holding:
                 st.caption(f"🎯 已偵測到您持有 {holding['shares']:,} 股（均價 {holding['cost']:,.2f}），"
                            "AI 報告最後會新增「續抱 vs 賣出」個人化策略評估。")
@@ -2850,7 +3036,7 @@ def page_stock() -> None:
                     [f"{fmt_time(n['published'])} {n['title']}" for n in news],
                     [f"{fmt_time(n['published'])} {n['title']}" for n in industry_news],
                 )
-                prompt += "\n" + EXIT_RULES
+                prompt += "\n" + EXIT_RULES + "\n\n" + global_block + "\n請在報告最後加上以下區塊：" + GLOBAL_FORMAT
                 if holding_text:
                     prompt += ("\n\n" + holding_text + "\n請在劇本矩陣與監控清單之後，"
                                "結合上方四種劇本的機率與價格區間，加上以下區塊：" + HOLDING_FORMAT)
