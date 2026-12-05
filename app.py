@@ -633,6 +633,7 @@ def holding_context(name: str, h: dict, last: pd.Series, support: float, resista
         f"- 買入均價 {h['cost']:,.2f} 元；總成本（含買進手續費）{h['total_cost']:,.0f} 元",
         f"- 目前價 {h['price']:,.2f} 元；目前市值 {h['market_value']:,.0f} 元",
         f"- 帳面未實現損益 {h['gross']:+,.0f} 元（{h['gross_pct']:+.2f}%），目前處於{'浮盈' if h['gross'] > 0 else '浮虧' if h['gross'] < 0 else '持平'}",
+        f"- 手續費依使用者券商【{h['broker']}】電子下單 {discount_text(h['discount'])}、低消 {h['min_fee']} 元計算",
         f"- 扣除賣出手續費 {h['sell_fee']:,} 元與證交稅 {h['tax']:,} 元（稅率 {h['tax_rate'] * 100:.1f}%）後，"
         f"預估淨損益 {h['net']:+,.0f} 元（{h['net_pct']:+.2f}%）",
         f"- 損益兩平價（含買賣手續費與證交稅）：{h['breakeven']:,.2f} 元",
@@ -866,6 +867,9 @@ def init_watchlist() -> None:
         st.session_state.wl_from_default = raw is None
         st.session_state.watchlist = list(DEFAULT_WATCHLIST) if raw is None else parse_watchlist(raw)
         set_positions(parse_positions(st.query_params.get("pos")))
+    if "broker_code" not in st.session_state:  # 網址 ?broker=代號（自訂時另有 bfee=折數:低消）
+        st.session_state.broker_from_url = "broker" in st.query_params
+        init_broker(st.query_params.get("broker"), st.query_params.get("bfee"))
     if "symbol_input" not in st.session_state:
         start = normalize_symbol(st.query_params.get("s", ""))
         st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
@@ -900,12 +904,18 @@ def apply_stored_watchlist(saved: str | None) -> bool:
     if st.session_state.get("wl_synced") or saved is None:
         return False
     st.session_state.wl_synced = True
+    data = {}
+    if saved != "__none__" and saved.startswith("{"):  # 新格式 {"wl", "pos", "broker", "bfee"}；舊格式只有逗號清單
+        try:
+            data = json.loads(saved)
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+    if data.get("broker") and not st.session_state.get("broker_from_url"):
+        init_broker(str(data["broker"]), data.get("bfee"))
     if saved != "__none__" and st.session_state.get("wl_from_default"):
-        if saved.startswith("{"):  # 新格式 {"wl": "...", "pos": "..."}；舊格式只有逗號分隔的清單
-            try:
-                data = json.loads(saved)
-            except ValueError:
-                data = {}
+        if saved.startswith("{"):
             wl_raw, pos_raw = str(data.get("wl", "")), str(data.get("pos", ""))
         else:
             wl_raw, pos_raw = saved, ""
@@ -927,7 +937,9 @@ def sync_watchlist_storage() -> None:
         key="wl_store",
         data={"nonce": st.session_state.wl_nonce,
               "save": json.dumps({"wl": ",".join(st.session_state.watchlist),
-                                  "pos": format_positions(st.session_state.positions)}) if synced else None},
+                                  "pos": format_positions(st.session_state.positions),
+                                  "broker": st.session_state.broker_code,
+                                  "bfee": custom_fee_param()}) if synced else None},
         default={"saved": None},
         on_saved_change=lambda: None,
     )
@@ -975,31 +987,121 @@ def save_positions() -> None:
         flash("success", f"已儲存 {len(new)} 筆持倉。" if new else "已清除所有持倉。")
 
 
-# 台股交易成本：手續費 0.1425%（無條件捨去，整股最低 20 元、零股最低 1 元）；
-# 賣出證交稅：股票 0.3%、ETF（00 開頭）0.1%（無條件捨去）
+# 台股交易成本：手續費 0.1425% × 券商電子下單折數（整股／零股各有最低手續費）；
+# 賣出證交稅：股票 0.3%、ETF（00 開頭）0.1%
 FEE_RATE = 0.001425
 TAX_STOCK, TAX_ETF = 0.003, 0.001
 
+# 券商代號 → (顯示名稱, 折數 discount, 整股低消 min_fee_board, 零股低消 min_fee_odd)
+BROKERS: dict[str, tuple[str, float, int, int]] = {
+    "sinopac": ("永豐金證券（大戶投）", 0.20, 1, 1),
+    "cathay": ("國泰證券", 0.28, 1, 1),
+    "fubon": ("富邦證券", 0.18, 20, 1),
+    "skis": ("新光證券（一般戶 2.8折）", 0.28, 20, 1),
+    "skis_new": ("新光證券（新戶首年 0元）", 0.00, 0, 0),
+    "pocket": ("口袋證券", 0.28, 1, 1),
+    "kgi": ("凱基證券", 0.50, 20, 1),
+    "yuanta": ("元大證券", 0.60, 20, 1),
+    "esun_mega_capital": ("玉山 / 兆豐 / 群益（一般電子戶）", 0.50, 20, 1),
+    "custom": ("⚙️ 自訂折數與低消", 1.00, 20, 1),
+}
+DEFAULT_BROKER = "sinopac"
 
-def calc_position(symbol: str, shares: int, cost: float, price: float) -> dict:
+
+def parse_custom_fee(raw: str | None) -> tuple[float, int] | None:
+    """網址參數 bfee=折數:低消（例如 0.3:20）。"""
+    try:
+        d, m = str(raw).split(":", 1)
+        d, m = float(d), int(float(m))
+    except (ValueError, TypeError):
+        return None
+    return (round(d, 4), m) if 0 <= d <= 1 and 0 <= m <= 1000 else None
+
+
+def init_broker(code: str | None = None, custom: str | None = None) -> None:
+    """設定目前券商（canonical 狀態放在 broker_code / broker_disc / broker_min，不受 widget 清除影響）。"""
+    st.session_state.broker_code = code if code in BROKERS else DEFAULT_BROKER
+    disc, mn = parse_custom_fee(custom) or (0.28, 20)
+    st.session_state.broker_disc, st.session_state.broker_min = disc, mn
+    for k in ("broker_sel", "broker_disc_in", "broker_min_in"):
+        st.session_state.pop(k, None)
+
+
+def fee_rule() -> dict:
+    code = st.session_state.get("broker_code", DEFAULT_BROKER)
+    label, disc, mn_board, mn_odd = BROKERS.get(code, BROKERS[DEFAULT_BROKER])
+    if code == "custom":
+        label = "自訂"
+        disc = float(st.session_state.get("broker_disc", 0.28))
+        mn_board = mn_odd = int(st.session_state.get("broker_min", 20))
+    return {"code": code, "label": label, "discount": disc, "min_board": mn_board, "min_odd": mn_odd}
+
+
+def custom_fee_param() -> str | None:
+    if st.session_state.get("broker_code") != "custom":
+        return None
+    return f"{float(st.session_state.broker_disc):g}:{int(st.session_state.broker_min)}"
+
+
+def on_broker_change() -> None:
+    st.session_state.broker_code = st.session_state.broker_sel
+
+
+def on_custom_fee_change() -> None:
+    st.session_state.broker_disc = round(float(st.session_state.broker_disc_in), 4)
+    st.session_state.broker_min = int(st.session_state.broker_min_in)
+
+
+def fee_rule_key() -> tuple:
+    r = fee_rule()
+    return (r["code"], r["discount"], r["min_board"], r["min_odd"])
+
+
+def discount_text(disc: float) -> str:
+    return "免手續費（0 折）" if disc == 0 else "無折扣" if disc >= 1 else f"{disc * 10:.1f} 折"
+
+
+def min_fee_text(r: dict, shares: int | None = None) -> str:
+    if shares is not None:
+        return f"{'整股' if shares >= 1000 else '零股'}低消 {r['min_board'] if shares >= 1000 else r['min_odd']} 元"
+    if r["min_board"] == r["min_odd"]:
+        return f"低消 {r['min_board']} 元"
+    return f"整股低消 {r['min_board']} 元／零股低消 {r['min_odd']} 元"
+
+
+def fee_rule_caption(tax_rate: float | None = None, shares: int | None = None) -> str:
+    r = fee_rule()
+    tax = f"{tax_rate * 100:.1f}%" if tax_rate is not None else "0.3%（ETF 0.1%）"
+    return (f"🏦 已自動套用【{r['label']}】費率：電子下單 {discount_text(r['discount'])}、"
+            f"{min_fee_text(r, shares)}＋賣出證交稅 {tax}")
+
+
+def _round(x: float) -> int:  # 四捨五入（避免 Python round 的銀行家捨入）
+    return int(math.floor(x + 0.5))
+
+
+def calc_position(symbol: str, shares: int, cost: float, price: float, rule: dict | None = None) -> dict:
+    rule = rule or fee_rule()
+    disc = rule["discount"]
     tax_rate = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
-    min_fee = 20 if shares >= 1000 else 1
+    min_fee = rule["min_board"] if shares >= 1000 else rule["min_odd"]  # < 1000 股套用零股低消
 
     def fee(amount: float) -> int:
-        return max(math.floor(amount * FEE_RATE), min_fee) if amount > 0 else 0
+        return 0 if disc == 0 or amount <= 0 else max(min_fee, _round(amount * FEE_RATE * disc))
 
     buy_amount, market_value = shares * cost, shares * price
-    buy_fee, sell_fee, tax = fee(buy_amount), fee(market_value), math.floor(market_value * tax_rate)
+    buy_fee, sell_fee, tax = fee(buy_amount), fee(market_value), _round(market_value * tax_rate)
     total_cost = buy_amount + buy_fee
     gross = market_value - buy_amount
-    net = market_value - sell_fee - tax - total_cost
+    net = market_value - buy_amount - buy_fee - sell_fee - tax
     return {
         "shares": shares, "cost": cost, "price": price, "tax_rate": tax_rate,
+        "broker": rule["label"], "discount": disc, "min_fee": min_fee,
         "buy_amount": buy_amount, "total_cost": total_cost, "market_value": market_value,
         "buy_fee": buy_fee, "sell_fee": sell_fee, "tax": tax,
         "gross": gross, "gross_pct": gross / buy_amount * 100,
         "net": net, "net_pct": net / total_cost * 100,
-        "breakeven": total_cost / (shares * (1 - FEE_RATE - tax_rate)),
+        "breakeven": total_cost / (shares * (1 - FEE_RATE * disc - tax_rate)),
     }
 
 
@@ -1282,6 +1384,21 @@ with st.sidebar:
     if st.session_state.watchlist:
         n_pos = len(st.session_state.positions)
         with st.expander(f"💰 編輯持倉成本（目前 {n_pos} 筆持倉）", expanded=False):
+            st.session_state.setdefault("broker_sel", st.session_state.broker_code)
+            st.selectbox("🏦 選擇下單券商", list(BROKERS), key="broker_sel", on_change=on_broker_change,
+                         format_func=lambda c: BROKERS[c][0],
+                         help="依券商電子下單折數與最低手續費計算買賣手續費；持有 < 1000 股套用零股低消。")
+            if st.session_state.broker_code == "custom":
+                st.session_state.setdefault("broker_disc_in", float(st.session_state.broker_disc))
+                st.session_state.setdefault("broker_min_in", int(st.session_state.broker_min))
+                b1, b2 = st.columns(2)
+                b1.number_input("自訂折數（0.00~1.00）", key="broker_disc_in", min_value=0.0, max_value=1.0,
+                                step=0.01, format="%.2f", on_change=on_custom_fee_change,
+                                help="例如 2.8 折填 0.28；不打折填 1.00；免手續費填 0。")
+                b2.number_input("最低手續費（元）", key="broker_min_in", min_value=0, max_value=1000, step=1,
+                                on_change=on_custom_fee_change)
+            r = fee_rule()
+            st.caption(f"目前費率：電子下單 {discount_text(r['discount'])}、{min_fee_text(r)}。")
             st.caption("股數 1000 = 1 張；沒有持有就保持 0。填完按最下方「儲存持倉」。")
             for sym in st.session_state.watchlist:  # 第一次顯示時由已存持倉帶入預設值
                 p = st.session_state.positions.get(sym, {})
@@ -1324,6 +1441,11 @@ if st.session_state.positions:
     st.query_params["pos"] = format_positions(st.session_state.positions)
 elif "pos" in st.query_params:
     del st.query_params["pos"]
+st.query_params["broker"] = st.session_state.broker_code
+if bfee := custom_fee_param():
+    st.query_params["bfee"] = bfee
+elif "bfee" in st.query_params:
+    del st.query_params["bfee"]
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
 
@@ -1399,6 +1521,10 @@ def render_portfolio_summary(calcs: dict[str, dict], no_price: list[str]) -> Non
             f"帳面未實現損益 {tot['gross']:+,.0f} 元（{gross_pct:+.2f}%）；預估淨損益已扣除買進手續費 {tot['buy_fee']:,} 元、"
             f"賣出手續費 {tot['sell_fee']:,} 元與證交稅 {tot['tax']:,} 元。共 {len(calcs)} 檔持股，以最新收盤價計算。"
         )
+        etf_only = all(s.split(".")[0].startswith("00") for s in calcs)
+        stock_only = not any(s.split(".")[0].startswith("00") for s in calcs)
+        st.caption(fee_rule_caption(TAX_ETF if etf_only else TAX_STOCK if stock_only else None)
+                   + "（持有 < 1000 股的部位套用零股低消；可在左側「💰 編輯持倉成本」切換券商）")
         if no_price:
             st.warning(f"{'、'.join(no_price)} 暫時抓不到股價，未計入總損益。")
 
@@ -1628,7 +1754,7 @@ def page_scan() -> None:
 def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) -> None:
     # 持倉改變時，買賣點分析需要重新產生（產業願景與持倉無關）
     pos = st.session_state.positions.get(args["symbol"]) if mode == "trade" else None
-    ai_key = (args["symbol"], str(args["df"].index[-1].date()), (pos["shares"], pos["cost"]) if pos else None)
+    ai_key = (args["symbol"], str(args["df"].index[-1].date()), (pos["shares"], pos["cost"], fee_rule_key()) if pos else None)
     if not api_key:
         st.info("在左側邊欄填入免費的 Gemini API Key（https://aistudio.google.com/apikey），即可解鎖 AI 分析。")
         return
@@ -1665,6 +1791,7 @@ def render_holding_dashboard(h: dict, support: float, resistance: float, last: p
             f"賣出手續費 {h['sell_fee']:,} 元＋證交稅 {h['tax']:,} 元（{h['tax_rate'] * 100:.1f}%）｜"
             f"**損益兩平價 {h['breakeven']:,.2f} 元**"
         )
+        st.caption(fee_rule_caption(h["tax_rate"], h["shares"]))
         price = h["price"]
         refs = [("近 20 日支撐", support), ("MA20", last["MA20"]), ("MA60", last["MA60"]),
                 ("損益兩平價", h["breakeven"]), ("近 20 日壓力", resistance)]
@@ -2008,7 +2135,7 @@ def page_stock() -> None:
             st.subheader("🧠 AI 多角度全可能性劇本推演")
             st.caption("🐂 多頭分析師 × 🐻 空頭風險官 × 🌏 宏觀總經觀察家，三輪推演後輸出 4 種劇本矩陣表。")
             sim_ai_key = (symbol, str(full.index[-1].date()), sim_days, sim_n, zero_drift,
-                          (holding["shares"], holding["cost"]) if holding else None)
+                          (holding["shares"], holding["cost"], fee_rule_key()) if holding else None)
             if not api_key:
                 st.info("填入 Gemini API Key 後即可啟動 AI 全可能性劇本推演。")
             elif st.button("🎯 啟動 AI 全可能性劇本推演", type="primary"):
