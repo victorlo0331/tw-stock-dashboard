@@ -1,6 +1,7 @@
 """台股新聞波動雷達 + AI 買賣點分析系統。"""
 
 import json
+import math
 import os
 import re
 from collections import Counter
@@ -548,7 +549,8 @@ def trade_points(df: pd.DataFrame, support: float, resistance: float) -> tuple[l
 # AI 分析
 # =====================================================================
 def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
-                 score, label, factors, events, news, fund, topic, industry_news, mode: str = "trade") -> str:
+                 score, label, factors, events, news, fund, topic, industry_news, mode: str = "trade",
+                 holding: str | None = None) -> str:
     """mode="trade"：三輪多空辯論＋買賣點裁決；mode="vision"：產業願景四維度評級。"""
     last = df.iloc[-1]
     is_etf = fund.get("quoteType") == "ETF"
@@ -597,8 +599,49 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 {industry_lines}
 
 {DATA_GAP_RULE}
+{chr(10) + holding + chr(10) if holding and mode == "trade" else ""}
+{TRADE_FORMAT if mode == "trade" else VISION_FORMAT}{HOLDING_FORMAT if holding and mode == "trade" else ""}"""
 
-{TRADE_FORMAT if mode == "trade" else VISION_FORMAT}"""
+
+HOLDING_FORMAT = """
+## 🎯 針對您目前持倉的「續抱 vs 賣出」策略評估
+（這是最重要的區塊：請在報告最後加上這個標題，並以使用者的成本價與目前賺賠狀態為核心撰寫）
+### 1. 持倉現況判讀
+用 2～3 句說明：目前價相對「買入均價」「損益兩平價（含交易成本）」「支撐／壓力／MA20／MA60」的位置，
+以及目前浮盈或浮虧對操作心態與風險承受度的意義。
+### 2. 三種策略的觸發條件
+用表格列出（欄位：策略｜觸發條件｜具體價位｜理由｜以使用者股數估算的損益金額）：
+- 🛡️ **續抱觀察**：必須給出「移動停利價」（獲利時）或「停損防守價」（虧損時）的具體數字
+- 💰 **逢高分批獲利了結**：在哪些價位或條件分幾批賣出、每批比例
+- ⛔ **破線停損退場**：跌破哪個具體價位就出場，以及屆時的預估損益金額
+價位必須引用上方的支撐、壓力、均線、成本價或損益兩平價；損益金額以使用者的持有股數計算（可四捨五入）。
+### 3. ✅ 綜合建議
+在「續抱觀察／逢高分批獲利了結／破線停損退場」三者中明確選一個作為目前首選，一句話說明理由，
+並結合最新新聞波動、支撐壓力位與產業前景。
+最後提醒：以上為情境分析，非投資建議，請依個人資金狀況與風險承受度自行判斷。"""
+
+
+def holding_context(name: str, h: dict, last: pd.Series, support: float, resistance: float,
+                    vision_text: str | None = None) -> str:
+    """給 AI 的使用者持倉資訊（只在使用者有持股時加入 prompt）。"""
+    def dist(level: float) -> str:
+        return f"{level:,.2f}（現價{'高於' if h['price'] >= level else '低於'}此價 {abs(h['price'] / level - 1) * 100:.1f}%）"
+
+    lines = [
+        "【🎯 使用者目前持倉（請據此提供個人化的續抱／賣出建議）】",
+        f"- 股票：{name}；持有 {lots_text(h['shares'])}",
+        f"- 買入均價 {h['cost']:,.2f} 元；總成本（含買進手續費）{h['total_cost']:,.0f} 元",
+        f"- 目前價 {h['price']:,.2f} 元；目前市值 {h['market_value']:,.0f} 元",
+        f"- 帳面未實現損益 {h['gross']:+,.0f} 元（{h['gross_pct']:+.2f}%），目前處於{'浮盈' if h['gross'] > 0 else '浮虧' if h['gross'] < 0 else '持平'}",
+        f"- 扣除賣出手續費 {h['sell_fee']:,} 元與證交稅 {h['tax']:,} 元（稅率 {h['tax_rate'] * 100:.1f}%）後，"
+        f"預估淨損益 {h['net']:+,.0f} 元（{h['net_pct']:+.2f}%）",
+        f"- 損益兩平價（含買賣手續費與證交稅）：{h['breakeven']:,.2f} 元",
+        f"- 位置：近 20 日支撐 {dist(support)}；近 20 日壓力 {dist(resistance)}；"
+        f"MA20 {dist(last['MA20'])}；MA60 {dist(last['MA60'])}",
+    ]
+    if vision_text:
+        lines += ["", "【先前完成的 AI 產業願景評估摘要（供參考）】", vision_text[:1500]]
+    return "\n".join(lines)
 
 
 DATA_GAP_RULE = """【資料缺漏處理原則】
@@ -783,13 +826,46 @@ def parse_watchlist(raw: str) -> list[str]:
     return [s for s in dict.fromkeys(wl) if SYMBOL_RE.match(s)]
 
 
+def parse_positions(raw: str | None) -> dict[str, dict]:
+    """網址 pos 參數「代號:股數:買入均價,…」→ {代號: {"shares": 股數, "cost": 均價}}；格式錯誤的項目略過。"""
+    out: dict[str, dict] = {}
+    for item in (raw or "").split(","):
+        parts = item.strip().split(":")
+        if len(parts) != 3:
+            continue
+        sym = normalize_symbol(parts[0])
+        try:
+            shares, cost = int(float(parts[1])), float(parts[2])
+        except ValueError:
+            continue
+        if SYMBOL_RE.match(sym) and 0 < shares <= 10**9 and 0 < cost < 10**6:
+            out[sym] = {"shares": shares, "cost": cost}
+    return out
+
+
+def format_positions(pos: dict[str, dict]) -> str:
+    fmt = lambda x: f"{x:.4f}".rstrip("0").rstrip(".")  # noqa: E731
+    return ",".join(f"{s}:{p['shares']}:{fmt(p['cost'])}" for s, p in pos.items())
+
+
+def set_positions(pos: dict[str, dict]) -> None:
+    """更新持倉並清掉側邊欄輸入框的舊值（下次顯示時由新持倉重新帶入）；持倉股票自動加入自選股。"""
+    st.session_state.positions = pos
+    for k in [k for k in st.session_state if str(k).startswith(("pos_sh_", "pos_px_"))]:
+        del st.session_state[k]
+    for sym in pos:
+        if sym not in st.session_state.watchlist:
+            st.session_state.watchlist.append(sym)
+
+
 def init_watchlist() -> None:
-    """第一次載入時，從網址參數 ?wl=...&s=... 還原自選股與目前查看的股票。
+    """第一次載入時，從網址參數 ?wl=...&pos=...&s=... 還原自選股、持倉與目前查看的股票。
     網址沒有 wl 參數時先用預設清單，再由 sync_watchlist_storage() 從瀏覽器 localStorage 還原。"""
     if "watchlist" not in st.session_state:
         raw = st.query_params.get("wl")
         st.session_state.wl_from_default = raw is None
         st.session_state.watchlist = list(DEFAULT_WATCHLIST) if raw is None else parse_watchlist(raw)
+        set_positions(parse_positions(st.query_params.get("pos")))
     if "symbol_input" not in st.session_state:
         start = normalize_symbol(st.query_params.get("s", ""))
         st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
@@ -825,9 +901,20 @@ def apply_stored_watchlist(saved: str | None) -> bool:
         return False
     st.session_state.wl_synced = True
     if saved != "__none__" and st.session_state.get("wl_from_default"):
-        st.session_state.watchlist = parse_watchlist(saved)
+        if saved.startswith("{"):  # 新格式 {"wl": "...", "pos": "..."}；舊格式只有逗號分隔的清單
+            try:
+                data = json.loads(saved)
+            except ValueError:
+                data = {}
+            wl_raw, pos_raw = str(data.get("wl", "")), str(data.get("pos", ""))
+        else:
+            wl_raw, pos_raw = saved, ""
+        st.session_state.watchlist = parse_watchlist(wl_raw)
+        set_positions(parse_positions(pos_raw))
         if st.session_state.watchlist:
-            flash("success", f"已從瀏覽器還原 {len(st.session_state.watchlist)} 檔自選股。")
+            n_pos = len(st.session_state.positions)
+            flash("success", f"已從瀏覽器還原 {len(st.session_state.watchlist)} 檔自選股"
+                             + (f"與 {n_pos} 筆持倉" if n_pos else "") + "。")
     return True
 
 
@@ -839,7 +926,8 @@ def sync_watchlist_storage() -> None:
     res = _wl_store(
         key="wl_store",
         data={"nonce": st.session_state.wl_nonce,
-              "save": ",".join(st.session_state.watchlist) if synced else None},
+              "save": json.dumps({"wl": ",".join(st.session_state.watchlist),
+                                  "pos": format_positions(st.session_state.positions)}) if synced else None},
         default={"saved": None},
         on_saved_change=lambda: None,
     )
@@ -865,7 +953,63 @@ def go_stock_page() -> None:
 def remove_stock(symbol: str) -> None:
     if symbol in st.session_state.watchlist:
         st.session_state.watchlist.remove(symbol)
-        flash("info", f"已將 {symbol} 從自選股移除。")
+        had_pos = symbol in st.session_state.positions
+        set_positions({s: p for s, p in st.session_state.positions.items() if s != symbol})
+        flash("info", f"已將 {symbol} 從自選股移除" + ("，並一併刪除它的持倉紀錄。" if had_pos else "。"))
+
+
+def save_positions() -> None:
+    """「💰 編輯持倉成本」表單送出：股數 > 0 且均價 > 0 才記錄；股數 0 代表沒有持倉。"""
+    new, missing_cost = {}, []
+    for sym in st.session_state.watchlist:
+        shares = int(st.session_state.get(f"pos_sh_{sym}") or 0)
+        cost = float(st.session_state.get(f"pos_px_{sym}") or 0)
+        if shares > 0 and cost > 0:
+            new[sym] = {"shares": shares, "cost": round(cost, 4)}
+        elif shares > 0:
+            missing_cost.append(sym)
+    st.session_state.positions = new
+    if missing_cost:
+        flash("warning", f"{'、'.join(missing_cost)} 有股數但沒有買入均價，請補上均價後再儲存（其他持倉已儲存）。")
+    else:
+        flash("success", f"已儲存 {len(new)} 筆持倉。" if new else "已清除所有持倉。")
+
+
+# 台股交易成本：手續費 0.1425%（無條件捨去，整股最低 20 元、零股最低 1 元）；
+# 賣出證交稅：股票 0.3%、ETF（00 開頭）0.1%（無條件捨去）
+FEE_RATE = 0.001425
+TAX_STOCK, TAX_ETF = 0.003, 0.001
+
+
+def calc_position(symbol: str, shares: int, cost: float, price: float) -> dict:
+    tax_rate = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
+    min_fee = 20 if shares >= 1000 else 1
+
+    def fee(amount: float) -> int:
+        return max(math.floor(amount * FEE_RATE), min_fee) if amount > 0 else 0
+
+    buy_amount, market_value = shares * cost, shares * price
+    buy_fee, sell_fee, tax = fee(buy_amount), fee(market_value), math.floor(market_value * tax_rate)
+    total_cost = buy_amount + buy_fee
+    gross = market_value - buy_amount
+    net = market_value - sell_fee - tax - total_cost
+    return {
+        "shares": shares, "cost": cost, "price": price, "tax_rate": tax_rate,
+        "buy_amount": buy_amount, "total_cost": total_cost, "market_value": market_value,
+        "buy_fee": buy_fee, "sell_fee": sell_fee, "tax": tax,
+        "gross": gross, "gross_pct": gross / buy_amount * 100,
+        "net": net, "net_pct": net / total_cost * 100,
+        "breakeven": total_cost / (shares * (1 - FEE_RATE - tax_rate)),
+    }
+
+
+def pnl_color(v: float) -> str:
+    return UP_COLOR if v > 0 else DOWN_COLOR if v < 0 else "#757575"
+
+
+def lots_text(shares: int) -> str:
+    lots, odd = divmod(shares, 1000)
+    return f"{shares:,} 股（" + (f"{lots} 張" if lots else "") + (f"{'＋' if lots else ''}{odd} 股零股" if odd else "") + "）"
 
 
 def add_stock(raw: str | None = None) -> None:
@@ -1134,7 +1278,25 @@ with st.sidebar:
         r1.markdown(f"▶ {label}" if sym == symbol else label)
         r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
         r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
-    st.caption("💾 清單會自動存在這個瀏覽器，重新整理或網站更新後都會保留；也同步到網址，可加入書籤或換裝置開啟。")
+
+    if st.session_state.watchlist:
+        n_pos = len(st.session_state.positions)
+        with st.expander(f"💰 編輯持倉成本（目前 {n_pos} 筆持倉）", expanded=False):
+            st.caption("股數 1000 = 1 張；沒有持有就保持 0。填完按最下方「儲存持倉」。")
+            for sym in st.session_state.watchlist:  # 第一次顯示時由已存持倉帶入預設值
+                p = st.session_state.positions.get(sym, {})
+                st.session_state.setdefault(f"pos_sh_{sym}", int(p.get("shares", 0)))
+                st.session_state.setdefault(f"pos_px_{sym}", float(p.get("cost", 0.0)))
+            with st.form("pos_form", border=False):
+                for sym in st.session_state.watchlist:
+                    st.markdown(f"**{load_name(sym)}** <span style='opacity:.6'>{sym}</span>", unsafe_allow_html=True)
+                    p1, p2 = st.columns(2)
+                    p1.number_input("持有股數", key=f"pos_sh_{sym}", min_value=0, max_value=10**9, step=1000)
+                    p2.number_input("買入均價（元）", key=f"pos_px_{sym}", min_value=0.0, max_value=999999.0,
+                                    step=0.5, format="%.2f")
+                st.form_submit_button("💾 儲存持倉", on_click=save_positions, type="primary", width="stretch")
+    st.caption("💾 清單與持倉只保存在你自己的瀏覽器與網址中（網站不會集中儲存，與其他使用者完全分開），"
+               "重新整理或網站更新後都會保留；也可加入書籤或換裝置開啟。")
 
     st.divider()
     st.header("🤖 AI 設定")
@@ -1158,6 +1320,10 @@ with st.sidebar:
 
 # 同步到網址參數，加入書籤即可保存自選股與目前查看的股票
 st.query_params["wl"] = ",".join(st.session_state.watchlist)
+if st.session_state.positions:
+    st.query_params["pos"] = format_positions(st.session_state.positions)
+elif "pos" in st.query_params:
+    del st.query_params["pos"]
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
 
@@ -1170,12 +1336,25 @@ def page_board() -> None:
     wl = st.session_state.watchlist
     if not wl:
         st.caption("自選股清單是空的，請在左側邊欄新增。")
+    snaps = {sym: stock_snapshot(sym, period) for sym in wl}
+    positions = st.session_state.positions
+    calcs = {sym: calc_position(sym, p["shares"], p["cost"], float(snaps[sym]["close"]))
+             for sym, p in positions.items() if snaps.get(sym)}
+
+    if calcs:
+        render_portfolio_summary(calcs, [s for s in positions if s not in calcs])
+    elif wl:
+        st.info("💡 在左側「💰 編輯持倉成本」輸入持有股數與買入均價，這裡就會顯示投資組合總損益。")
+
+    if wl:
+        render_watchlist_table(wl, snaps, calcs)
+
     per_row = 4
     for i in range(0, len(wl), per_row):
         cols = st.columns(per_row)
         for col, sym in zip(cols, wl[i:i + per_row]):
             with col.container(border=True):
-                snap = stock_snapshot(sym, period)
+                snap = snaps[sym]
                 title = load_name(sym)
                 st.markdown(f"**{md_escape(title)}** <span style='opacity:.6'>{sym}</span>",
                             unsafe_allow_html=True)
@@ -1191,9 +1370,69 @@ def page_board() -> None:
                     f"<b style='color:{light_color}'>{light}</b></div>",
                     unsafe_allow_html=True,
                 )
+                if c := calcs.get(sym):
+                    st.markdown(
+                        f"<div style='font-size:13px;margin-top:4px'>💰 {c['shares']:,} 股 @ {c['cost']:,.2f}<br>"
+                        f"淨損益 <b style='color:{pnl_color(c['net'])}'>{c['net']:+,.0f} 元"
+                        f"（{c['net_pct']:+.2f}%）</b></div>",
+                        unsafe_allow_html=True,
+                    )
                 st.button("🔎 深入分析此股", key=f"board_{sym}", on_click=view_stock, args=(sym,),
                           type="primary" if sym == symbol else "secondary", width="stretch")
     st.caption("燈號依趨勢評分：≥55 偏多、46–54 觀望、≤45 偏空。漲紅跌綠。")
+
+
+def render_portfolio_summary(calcs: dict[str, dict], no_price: list[str]) -> None:
+    tot = {k: sum(c[k] for c in calcs.values())
+           for k in ("total_cost", "buy_amount", "market_value", "gross", "net", "buy_fee", "sell_fee", "tax")}
+    net_pct = tot["net"] / tot["total_cost"] * 100
+    gross_pct = tot["gross"] / tot["buy_amount"] * 100
+    color = pnl_color(tot["net"])
+    with st.container(border=True):
+        st.subheader("💼 我的投資組合總損益摘要")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.markdown(big_number("總成本（含買進手續費）", f"{tot['total_cost']:,.0f}", "#424242"), unsafe_allow_html=True)
+        k2.markdown(big_number("總市值", f"{tot['market_value']:,.0f}", "#424242"), unsafe_allow_html=True)
+        k3.markdown(big_number("總預估淨損益", f"{tot['net']:+,.0f}", color), unsafe_allow_html=True)
+        k4.markdown(big_number("總報酬率（淨）", f"{net_pct:+.2f}%", color), unsafe_allow_html=True)
+        st.caption(
+            f"帳面未實現損益 {tot['gross']:+,.0f} 元（{gross_pct:+.2f}%）；預估淨損益已扣除買進手續費 {tot['buy_fee']:,} 元、"
+            f"賣出手續費 {tot['sell_fee']:,} 元與證交稅 {tot['tax']:,} 元。共 {len(calcs)} 檔持股，以最新收盤價計算。"
+        )
+        if no_price:
+            st.warning(f"{'、'.join(no_price)} 暫時抓不到股價，未計入總損益。")
+
+
+def render_watchlist_table(wl: list[str], snaps: dict, calcs: dict[str, dict]) -> None:
+    rows = []
+    for sym in wl:
+        snap, c = snaps.get(sym), calcs.get(sym)
+        rows.append({
+            "代號": sym, "名稱": load_name(sym),
+            "收盤價": float(snap["close"]) if snap else None,
+            "漲跌幅%": float(snap["pct"]) if snap else None,
+            "持有股數": c["shares"] if c else 0,
+            "買入均價": c["cost"] if c else None,
+            "市值": c["market_value"] if c else None,
+            "帳面損益(元)": c["gross"] if c else None,
+            "帳面報酬%": c["gross_pct"] if c else None,
+            "預估淨損益(元)": c["net"] if c else None,
+            "淨報酬%": c["net_pct"] if c else None,
+        })
+    df = pd.DataFrame(rows)
+    pnl_cols = ["漲跌幅%", "帳面損益(元)", "帳面報酬%", "預估淨損益(元)", "淨報酬%"]
+
+    def color(v):
+        if v is None or pd.isna(v) or v == 0:
+            return ""
+        return f"color: {UP_COLOR if v > 0 else DOWN_COLOR}; font-weight: 600"
+
+    styled = df.style.map(color, subset=pnl_cols).format({
+        "收盤價": "{:,.2f}", "漲跌幅%": "{:+.2f}%", "持有股數": "{:,}", "買入均價": "{:,.2f}", "市值": "{:,.0f}",
+        "帳面損益(元)": "{:+,.0f}", "帳面報酬%": "{:+.2f}%", "預估淨損益(元)": "{:+,.0f}", "淨報酬%": "{:+.2f}%",
+    }, na_rep="—")
+    st.markdown("**📋 自選股與持倉明細**")
+    st.dataframe(styled, hide_index=True, width="stretch")
 
 
 
@@ -1387,7 +1626,9 @@ def page_scan() -> None:
 # AI 分析區塊（個股工作區子分頁共用）
 # =====================================================================
 def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) -> None:
-    ai_key = (args["symbol"], str(args["df"].index[-1].date()))
+    # 持倉改變時，買賣點分析需要重新產生（產業願景與持倉無關）
+    pos = st.session_state.positions.get(args["symbol"]) if mode == "trade" else None
+    ai_key = (args["symbol"], str(args["df"].index[-1].date()), (pos["shares"], pos["cost"]) if pos else None)
     if not api_key:
         st.info("在左側邊欄填入免費的 Gemini API Key（https://aistudio.google.com/apikey），即可解鎖 AI 分析。")
         return
@@ -1402,6 +1643,34 @@ def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) ->
     if result and result["key"] == ai_key:
         with st.container(border=True):
             st.markdown(result["text"].replace("$", r"\$"))
+
+
+def render_holding_dashboard(h: dict, support: float, resistance: float, last: pd.Series) -> None:
+    color = pnl_color(h["net"])
+    with st.container(border=True):
+        st.subheader("💰 個人持倉損益儀表板")
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.markdown(big_number("持有股數", f"{h['shares']:,}", "#424242"), unsafe_allow_html=True)
+        k2.markdown(big_number("買入均價", f"{h['cost']:,.2f}", "#424242"), unsafe_allow_html=True)
+        k3.markdown(big_number("目前市值", f"{h['market_value']:,.0f}", "#424242"), unsafe_allow_html=True)
+        k4.markdown(big_number("帳面損益", f"{h['gross']:+,.0f}", pnl_color(h["gross"])), unsafe_allow_html=True)
+        k5.markdown(big_number("帳面報酬率", f"{h['gross_pct']:+.2f}%", pnl_color(h["gross"])), unsafe_allow_html=True)
+        st.markdown(
+            f"<div style='margin-top:6px'>預估淨損益（扣除買賣手續費與證交稅）："
+            f"<b style='font-size:1.35rem;color:{color}'>{h['net']:+,.0f} 元（{h['net_pct']:+.2f}%）</b></div>",
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            f"{lots_text(h['shares'])}｜總成本 {h['total_cost']:,.0f} 元（含買進手續費 {h['buy_fee']:,} 元）｜"
+            f"賣出手續費 {h['sell_fee']:,} 元＋證交稅 {h['tax']:,} 元（{h['tax_rate'] * 100:.1f}%）｜"
+            f"**損益兩平價 {h['breakeven']:,.2f} 元**"
+        )
+        price = h["price"]
+        refs = [("近 20 日支撐", support), ("MA20", last["MA20"]), ("MA60", last["MA60"]),
+                ("損益兩平價", h["breakeven"]), ("近 20 日壓力", resistance)]
+        st.caption("📍 關鍵價位：" + "｜".join(
+            f"{n} {v:,.2f}（{'↑' if price >= v else '↓'} {abs(price / v - 1) * 100:.1f}%）" for n, v in refs))
+        st.caption("🎯 到「📊 K 線圖與 AI 買賣點」或「🎲 劇本推演」啟動 AI，會自動附上這筆持倉，產生「續抱 vs 賣出」個人化策略評估。")
 
 
 # =====================================================================
@@ -1442,6 +1711,14 @@ def page_stock() -> None:
     c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
 
     # =====================================================================
+    # 💰 個人持倉損益儀表板（只有持股時顯示）
+    # =====================================================================
+    holding = None
+    if pos := st.session_state.positions.get(symbol):
+        holding = calc_position(symbol, pos["shares"], pos["cost"], float(last["Close"]))
+        render_holding_dashboard(holding, support, resistance, last)
+
+    # =====================================================================
     # 資料蒐集（兩個分頁與 AI 共用）
     # =====================================================================
     with st.spinner("蒐集最新新聞、事件與產業資料中…"):
@@ -1454,9 +1731,15 @@ def page_stock() -> None:
     score, factors = score_signals(full)
     label, label_color = score_label(score)
     buys, risks = trade_points(full, support, resistance)
+    holding_text = None
+    if holding:
+        vision = st.session_state.get("ai_vision")
+        vision_text = vision["text"] if vision and vision["key"][:2] == (symbol, str(full.index[-1].date())) else None
+        holding_text = holding_context(name, holding, last, support, resistance, vision_text)
     ai_args = dict(name=name, symbol=symbol, df=full, change=change, pct=pct, support=support,
                    resistance=resistance, vol_ratio=vol_ratio, score=score, label=label, factors=factors,
-                   events=events, news=news, fund=fund, topic=topic, industry_news=industry_news)
+                   events=events, news=news, fund=fund, topic=topic, industry_news=industry_news,
+                   holding=holding_text)
 
     # 子分頁開啟狀態會被記住：按下 AI／模擬按鈕重新整理後仍停留在同一分頁，且只渲染目前開啟的分頁
     t_chart, t_vision, t_sim = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
@@ -1589,6 +1872,9 @@ def page_stock() -> None:
             st.subheader("🤖 AI 三輪多空辯論・買賣點裁決")
             st.caption("🐂 多方 vs 🐻 空方三輪辯論（立論 → 交叉反駁 → 最終陳述），再由 ⚖️ 裁判依最新 10 則新聞、"
                        "技術指標與支撐壓力裁決短線與波段買賣點。")
+            if holding:
+                st.caption(f"🎯 已偵測到您持有 {holding['shares']:,} 股（均價 {holding['cost']:,.2f}），"
+                           "AI 報告最後會新增「續抱 vs 賣出」個人化策略評估。")
             render_ai_block("ai_trade", "🚀 啟動 AI 三輪多空辯論", "trade", ai_args)
     if t_vision.open:
         with t_vision:
@@ -1721,7 +2007,8 @@ def page_stock() -> None:
             st.divider()
             st.subheader("🧠 AI 多角度全可能性劇本推演")
             st.caption("🐂 多頭分析師 × 🐻 空頭風險官 × 🌏 宏觀總經觀察家，三輪推演後輸出 4 種劇本矩陣表。")
-            sim_ai_key = (symbol, str(full.index[-1].date()), sim_days, sim_n, zero_drift)
+            sim_ai_key = (symbol, str(full.index[-1].date()), sim_days, sim_n, zero_drift,
+                          (holding["shares"], holding["cost"]) if holding else None)
             if not api_key:
                 st.info("填入 Gemini API Key 後即可啟動 AI 全可能性劇本推演。")
             elif st.button("🎯 啟動 AI 全可能性劇本推演", type="primary"):
@@ -1744,6 +2031,9 @@ def page_stock() -> None:
                     [f"{fmt_time(n['published'])} {n['title']}" for n in news],
                     [f"{fmt_time(n['published'])} {n['title']}" for n in industry_news],
                 )
+                if holding_text:
+                    prompt += ("\n\n" + holding_text + "\n請在劇本矩陣與監控清單之後，"
+                               "結合上方四種劇本的機率與價格區間，加上以下區塊：" + HOLDING_FORMAT)
                 with st.spinner(f"Gemini（{model}）三方推演中，約需 30–90 秒…"):
                     try:
                         st.session_state["sim_ai"] = {"key": sim_ai_key, "text": call_gemini_with_fallback(prompt)}
