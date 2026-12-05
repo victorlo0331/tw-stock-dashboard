@@ -19,6 +19,23 @@ from plotly.subplots import make_subplots
 import market_scan as ms
 import scenarios as mc
 
+
+def _fresh_module(mod):
+    """Streamlit Cloud 自動更新程式碼時只會重跑 app.py，已載入的本地模組可能還是舊版
+    （例如新版 app.py 呼叫 mc.compact_paths，但記憶體中的舊 scenarios 沒有這個函式）。
+    檔案修改時間與上次載入時不同（或尚未記錄）就重新載入。"""
+    import importlib
+
+    mtime = os.path.getmtime(mod.__file__)
+    if getattr(mod, "_loaded_mtime", None) != mtime:
+        mod = importlib.reload(mod)
+        mod._loaded_mtime = mtime
+    return mod
+
+
+ms = _fresh_module(ms)
+mc = _fresh_module(mc)
+
 # 台股習慣：上漲紅、下跌綠
 UP_COLOR = "#e53935"
 DOWN_COLOR = "#2e7d32"
