@@ -28,7 +28,7 @@ COMMON_STOCKS = {
 
 PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro"]
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
 
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
 KEYWORD_GROUPS = {
