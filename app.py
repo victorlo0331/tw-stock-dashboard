@@ -687,22 +687,73 @@ def has_price_data(symbol: str) -> bool:
         return False
 
 
+def parse_watchlist(raw: str) -> list[str]:
+    wl = [normalize_symbol(s) for s in raw.split(",")]
+    return [s for s in dict.fromkeys(wl) if SYMBOL_RE.match(s)]
+
+
 def init_watchlist() -> None:
-    """第一次載入時，從網址參數 ?wl=...&s=... 還原自選股與目前查看的股票。"""
+    """第一次載入時，從網址參數 ?wl=...&s=... 還原自選股與目前查看的股票。
+    網址沒有 wl 參數時先用預設清單，再由 sync_watchlist_storage() 從瀏覽器 localStorage 還原。"""
     if "watchlist" not in st.session_state:
         raw = st.query_params.get("wl")
-        if raw is None:
-            wl = list(DEFAULT_WATCHLIST)
-        else:
-            wl = [normalize_symbol(s) for s in raw.split(",")]
-            wl = [s for s in dict.fromkeys(wl) if SYMBOL_RE.match(s)]
-        st.session_state.watchlist = wl
+        st.session_state.wl_from_default = raw is None
+        st.session_state.watchlist = list(DEFAULT_WATCHLIST) if raw is None else parse_watchlist(raw)
     if "symbol_input" not in st.session_state:
         start = normalize_symbol(st.query_params.get("s", ""))
         st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
     if "nav_page" not in st.session_state:  # 網址 ?p=scan|board|stock 還原上次所在頁面
         by_param = {v: k for k, v in PAGE_PARAM.items()}
         st.session_state.nav_page = by_param.get(st.query_params.get("p", ""), PAGE_BOARD)
+
+
+# 瀏覽器 localStorage 備份：網址參數消失（從 Streamlit Cloud 主頁進入、重新部署、休眠喚醒）時也能還原清單。
+# JS 每個工作階段（nonce）回報一次已存的清單；Python 完成還原後才開始把清單寫回瀏覽器，避免預設清單蓋掉舊資料。
+_WL_STORE_JS = """
+export default function(component) {
+  const { data, setStateValue } = component;
+  const KEY = "tw_stock_dashboard_watchlist";
+  if (!data) return;
+  let stored = null;
+  try { stored = window.localStorage.getItem(KEY); } catch (e) {}
+  if (window.__twWlNonce !== data.nonce) {
+    window.__twWlNonce = data.nonce;
+    setStateValue("saved", stored === null ? "__none__" : stored);
+  }
+  if (typeof data.save === "string" && data.save !== stored) {
+    try { window.localStorage.setItem(KEY, data.save); } catch (e) {}
+  }
+}
+"""
+_wl_store = st.components.v2.component("tw_watchlist_store", js=_WL_STORE_JS)
+
+
+def apply_stored_watchlist(saved: str | None) -> bool:
+    """處理瀏覽器回報的已存清單。回傳 True 代表剛完成同步（需要重跑一次以寫回瀏覽器）。"""
+    if st.session_state.get("wl_synced") or saved is None:
+        return False
+    st.session_state.wl_synced = True
+    if saved != "__none__" and st.session_state.get("wl_from_default"):
+        st.session_state.watchlist = parse_watchlist(saved)
+        if st.session_state.watchlist:
+            flash("success", f"已從瀏覽器還原 {len(st.session_state.watchlist)} 檔自選股。")
+    return True
+
+
+def sync_watchlist_storage() -> None:
+    if "wl_nonce" not in st.session_state:
+        import uuid
+        st.session_state.wl_nonce = uuid.uuid4().hex
+    synced = st.session_state.get("wl_synced", False)
+    res = _wl_store(
+        key="wl_store",
+        data={"nonce": st.session_state.wl_nonce,
+              "save": ",".join(st.session_state.watchlist) if synced else None},
+        default={"saved": None},
+        on_saved_change=lambda: None,
+    )
+    if apply_stored_watchlist(getattr(res, "saved", None)):
+        st.rerun()
 
 
 def flash(kind: str, text: str) -> None:
@@ -949,6 +1000,7 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
 init_watchlist()
 
 with st.sidebar:
+    sync_watchlist_storage()
     st.header("🧭 功能導航選單")
     st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
 
@@ -978,7 +1030,7 @@ with st.sidebar:
         r1.markdown(f"▶ {label}" if sym == symbol else label)
         r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
         r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
-    st.caption("🔖 清單已同步到網址，把這個頁面加入書籤，下次打開清單就會還原。")
+    st.caption("💾 清單會自動存在這個瀏覽器，重新整理或網站更新後都會保留；也同步到網址，可加入書籤或換裝置開啟。")
 
     st.divider()
     st.header("🤖 AI 設定")
