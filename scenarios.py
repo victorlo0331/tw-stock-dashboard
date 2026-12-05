@@ -54,11 +54,30 @@ def stable_seed(*parts) -> int:
 
 def simulate_gbm(s0: float, mu: float, sigma: float, days: int, n_sims: int,
                  seed: int | None = None) -> np.ndarray:
-    """幾何布朗運動：ln S_{t+1} − ln S_t = μ + σZ。回傳 shape (n_sims, days + 1)，第 0 欄為現價。"""
+    """幾何布朗運動：ln S_{t+1} − ln S_t = μ + σZ。回傳 shape (n_sims, days + 1)，第 0 欄為現價。
+
+    記憶體優化：使用 float32（比 float64 省一半），並以 in-place 運算避免產生多個暫存大陣列。
+    """
     rng = np.random.default_rng(seed)
-    z = rng.standard_normal((n_sims, days))
-    log_paths = np.cumsum(mu + sigma * z, axis=1)
-    return np.hstack([np.full((n_sims, 1), s0), s0 * np.exp(log_paths)])
+    z = rng.standard_normal((n_sims, days), dtype=np.float32)
+    z *= np.float32(sigma)
+    z += np.float32(mu)
+    np.cumsum(z, axis=1, out=z)
+    np.exp(z, out=z)
+    z *= np.float32(s0)
+    return np.hstack([np.full((n_sims, 1), s0, dtype=np.float32), z])
+
+
+def compact_paths(paths: np.ndarray, n_lines: int = 50) -> dict:
+    """只保留畫圖需要的資料：5 條分位數帶、n_lines 條樣本路徑、到期價格。
+
+    5,000 次 × 90 日的完整路徑約 1.8 MB（float32），壓縮後約 40 KB，適合放進快取。
+    """
+    return {
+        "bands": np.percentile(paths, [5, 25, 50, 75, 95], axis=0).astype(np.float32),
+        "sample": paths[:n_lines].copy(),
+        "final": paths[:, -1].copy(),
+    }
 
 
 def summarize(paths: np.ndarray, s0: float, support: float, resistance: float,

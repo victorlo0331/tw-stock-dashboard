@@ -31,6 +31,7 @@ MIN_LOTS = 1500          # 日成交量下限（張）
 STAGE1_SIZE = 20         # 第一階段候選數
 TOP_N = 10               # 最終名單，嚴格 10 檔
 COMMON_STOCK_RE = re.compile(r"^[1-9]\d{3}$")  # 純 4 碼且不以 0 開頭 → 排除 ETF、特別股、權證
+KEEP_CODE_RE = re.compile(r"^([1-9]\d{3}|00\d{2,4}[A-Z]?)$")  # 讀入時保留：普通股＋ETF（查名稱用），丟掉權證等
 
 STRATEGIES = {
     "📈 爆量轉強＋合理估值潛力股": "當日上漲且本益比 0～30 倍；第一階段依成交張數 35%、漲幅 45%、低本益比 20% 排名。",
@@ -232,11 +233,17 @@ def fetch_market_raw() -> dict[str, list[dict]]:
 
 
 def build_market_table(raw: dict) -> pd.DataFrame:
-    """合併上市、上櫃行情與本益比／殖利率，回傳全部 4 碼代號（尚未套用成交量過濾）。"""
+    """合併上市、上櫃行情與本益比／殖利率（尚未套用成交量過濾）。
+
+    記憶體優化：櫃買總表約 1.4 萬列大多是權證，讀入時就只保留股票與 ETF 代號
+    （ETF 只用來查中文名稱），並只留下需要的欄位。
+    """
     rows = []
     twpe = {r["Code"].strip(): r for r in raw.get("twse_pe", [])}
     for r in raw.get("twse_day", []):
         code = r.get("Code", "").strip()
+        if not KEEP_CODE_RE.match(code):
+            continue
         pe = twpe.get(code, {})
         rows.append({
             "code": code, "name": r.get("Name", "").strip(), "market": "上市", "suffix": ".TW",
@@ -249,6 +256,8 @@ def build_market_table(raw: dict) -> pd.DataFrame:
     tppe = {r["SecuritiesCompanyCode"].strip(): r for r in raw.get("tpex_pe", [])}
     for r in raw.get("tpex_day", []):
         code = r.get("SecuritiesCompanyCode", "").strip()
+        if not KEEP_CODE_RE.match(code):
+            continue
         pe = tppe.get(code, {})
         rows.append({
             "code": code, "name": r.get("CompanyName", "").strip(), "market": "上櫃", "suffix": ".TWO",
@@ -265,6 +274,8 @@ def build_market_table(raw: dict) -> pd.DataFrame:
     prev = df["close"] - df["change"]
     df["pct"] = np.where(prev > 0, df["change"] / prev * 100, np.nan)
     df["symbol"] = df["code"] + df["suffix"]
+    df = df.drop(columns=["shares"])
+    df[["market", "suffix"]] = df[["market", "suffix"]].astype("category")
     return df
 
 
@@ -312,7 +323,9 @@ def _rsi(close: pd.Series, n: int = 14) -> pd.Series:
 
 
 def technicals(hist: pd.DataFrame) -> dict | None:
-    """hist 需至少 60 根日 K。"""
+    """hist 需至少 60 根日 K，只會用到 Close 與 Volume 欄位。"""
+    if hist.empty or "Close" not in hist:
+        return None
     hist = hist.dropna(subset=["Close"])
     if len(hist) < 60:
         return None

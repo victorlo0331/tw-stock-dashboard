@@ -12,7 +12,7 @@ description: 台股「蒙地卡羅（GBM）千次股價模擬 + 多頭／空頭�
 | 檔案 | 角色 |
 |---|---|
 | `scenarios.py` | 計算核心與 CLI：`estimate_params`、`simulate_gbm`、`summarize`、`build_scenario_prompt`。不依賴 Streamlit |
-| `app.py` → `run_monte_carlo()` | 加上 `st.cache_data` 快取（30 分鐘）的模擬包裝 |
+| `app.py` → `run_monte_carlo()` | 加上 `st.cache_data` 快取（30 分鐘、最多 20 筆）的模擬包裝。快取只存 `compact_paths()` 精簡後的分位數帶、50 條樣本路徑與到期價格（約 40 KB），完整路徑算完就釋放 |
 | `app.py` → `fan_chart()`、`final_hist_chart()` | 機率扇形圖、到期價格分佈圖 |
 | `app.py` → `with tab_sim:` 區塊 | 分頁 UI：參數選擇、機率卡片、劇本基準機率、AI 推演按鈕 |
 
@@ -25,7 +25,7 @@ description: 台股「蒙地卡羅（GBM）千次股價模擬 + 多頭／空頭�
 2. **漂移假設**：
    - 「歷史漂移」用 μ。這是網站預設；強勢股會因此偏樂觀
    - 「零漂移（保守）」用 μ = 0，只看波動
-3. **GBM 路徑**：每一步的對數價格變化為 ln S(t+1) − ln S(t) = μ + σZ，Z ~ N(0,1)。
+3. **GBM 路徑**（float32、in-place 運算以節省記憶體）：每一步的對數價格變化為 ln S(t+1) − ln S(t) = μ + σZ，Z ~ N(0,1)。
    - 預設 1,000 條路徑、30 個交易日（可選 60、90 日；500～5,000 次）
    - 亂數種子由 `stable_seed(代號, 資料日期, 天數, 次數, 漂移)` 產生，網頁重新整理時結果不跳動
 4. **統計輸出**（`summarize`）：

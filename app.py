@@ -130,20 +130,28 @@ st.set_page_config(page_title="台股新聞波動雷達 + AI 買賣點分析", p
 # =====================================================================
 # 資料取得
 # =====================================================================
-@st.cache_data(ttl=600, show_spinner=False)
-def load_history(symbol: str, period: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """回傳 (顯示區間資料, 完整資料)。多抓 2 年讓 MA60 / MACD 在區間起點就有值。"""
+@st.cache_data(ttl=600, max_entries=20, show_spinner=False)
+def _load_full_history(symbol: str) -> pd.DataFrame:
+    """近 2 年日 K＋指標。快取只存一份完整資料（不分圖表區間），並丟掉用不到的欄位。"""
     df = yf.Ticker(symbol).history(period="2y", auto_adjust=False)
     if df.empty:
-        return df, df
+        return df
+    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
     df.index = df.index.tz_localize(None)
-    df = add_indicators(df)
+    return add_indicators(df)
+
+
+def load_history(symbol: str, period: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """回傳 (顯示區間資料, 完整資料)。多抓 2 年讓 MA60 / MACD 在區間起點就有值。"""
+    df = _load_full_history(symbol)
+    if df.empty:
+        return df, df
     months = {"3mo": 3, "6mo": 6, "1y": 12}[period]
     start = df.index[-1] - pd.DateOffset(months=months)
     return df[df.index >= start], df
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=86400, max_entries=200, show_spinner=False)
 def load_name(symbol: str) -> str:
     if symbol in COMMON_STOCKS:
         return COMMON_STOCKS[symbol]
@@ -161,7 +169,7 @@ def clean_text(text: str) -> str:
     return " ".join(BeautifulSoup(text or "", "html.parser").get_text(" ").split())
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=50, show_spinner=False)
 def fetch_google_news(query: str, limit: int = 20) -> list[dict]:
     url = f"https://news.google.com/rss/search?q={quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     try:
@@ -182,7 +190,7 @@ def fetch_google_news(query: str, limit: int = 20) -> list[dict]:
     return items
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=50, show_spinner=False)
 def fetch_yf_news(symbol: str) -> list[dict]:
     try:
         raw = yf.Ticker(symbol).news or []
@@ -211,7 +219,7 @@ def fetch_yf_news(symbol: str) -> list[dict]:
     return items
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
 def fetch_events(symbol: str) -> list[tuple[str, str]]:
     """近期除權息 / 財報日期（yfinance calendar + 配息紀錄）。"""
     t = yf.Ticker(symbol)
@@ -284,7 +292,7 @@ def collect_news(symbol: str, name: str, limit: int = 10) -> list[dict]:
     return out
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
+@st.cache_data(ttl=21600, max_entries=20, show_spinner=False)
 def fetch_fundamentals(symbol: str) -> dict:
     """yfinance ticker.info 的基本面與產業欄位；ETF 或查無資料時多數為 None。"""
     try:
@@ -654,7 +662,7 @@ def normalize_symbol(raw: str) -> str:
     return f"{s}.TW" if s and "." not in s else s
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
 def has_price_data(symbol: str) -> bool:
     try:
         return not yf.Ticker(symbol).history(period="5d").empty
@@ -733,31 +741,34 @@ def trend_light(score: int) -> tuple[str, str]:
     return "🟡 觀望", "#f9a825"
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, max_entries=20, show_spinner=False)
 def run_monte_carlo(symbol: str, close: pd.Series, support: float, resistance: float,
                     days: int, n_sims: int, zero_drift: bool):
+    """只快取統計結果與畫圖用的精簡資料（約 40 KB），完整路徑矩陣算完即釋放。"""
     params = mc.estimate_params(close)
     mu = 0.0 if zero_drift else params["mu"]
     seed = mc.stable_seed(symbol, close.index[-1].date(), days, n_sims, zero_drift)
     paths = mc.simulate_gbm(float(close.iloc[-1]), mu, params["sigma"], days, n_sims, seed)
     summ = mc.summarize(paths, float(close.iloc[-1]), support, resistance, mu, params["sigma"])
-    return params, paths, summ
+    view = mc.compact_paths(paths)
+    del paths
+    return params, view, summ
 
 
-def fan_chart(full: pd.DataFrame, paths: np.ndarray, summ: dict, n_lines: int = 50) -> go.Figure:
+def fan_chart(full: pd.DataFrame, view: dict, summ: dict) -> go.Figure:
     hist = full["Close"].iloc[-60:]
-    days = paths.shape[1] - 1
+    q, sample = view["bands"], view["sample"]
+    days = q.shape[1] - 1
     future = pd.bdate_range(hist.index[-1] + pd.Timedelta(days=1), periods=days)
     x = [hist.index[-1], *future]
-    q = np.percentile(paths, [5, 25, 50, 75, 95], axis=0)
 
     fig = go.Figure()
     # 隨機路徑淡線：合併成一條 trace（以 None 斷開）提升效能
     xs, ys = [], []
-    for p in paths[:n_lines]:
+    for p in sample:
         xs += [*x, None]
-        ys += [*p, None]
-    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{n_lines} 條隨機路徑",
+        ys += [*p.tolist(), None]
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{len(sample)} 條隨機路徑",
                              line=dict(color="rgba(120,144,156,0.25)", width=1), hoverinfo="skip"))
     for lo, hi, label, color in ((q[0], q[4], "90% 信賴區間", "rgba(30,136,229,0.15)"),
                                  (q[1], q[3], "50% 信賴區間", "rgba(30,136,229,0.30)")):
@@ -777,8 +788,8 @@ def fan_chart(full: pd.DataFrame, paths: np.ndarray, summ: dict, n_lines: int = 
     return fig
 
 
-def final_hist_chart(paths: np.ndarray, summ: dict) -> go.Figure:
-    fig = go.Figure(go.Histogram(x=paths[:, -1], nbinsx=60, marker_color="rgba(30,136,229,0.6)",
+def final_hist_chart(final: np.ndarray, summ: dict) -> go.Figure:
+    fig = go.Figure(go.Histogram(x=final, nbinsx=60, marker_color="rgba(30,136,229,0.6)",
                                  name="到期價格分佈"))
     for key, label, color in (("p10", "悲觀 P10", DOWN_COLOR), ("p50", "中位數", "#0d47a1"),
                               ("p90", "樂觀 P90", UP_COLOR)):
@@ -810,14 +821,16 @@ def stock_snapshot(symbol: str, period: str) -> dict | None:
 # =====================================================================
 # 全市場潛力股海選（官方 OpenAPI）
 # =====================================================================
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
 def load_market_table() -> tuple[pd.DataFrame, list[str]]:
-    """證交所＋櫃買中心盤後總表（全部 4 碼代號，尚未過濾成交量）。"""
+    """證交所＋櫃買中心盤後總表（股票＋ETF，尚未過濾成交量）。原始 JSON 讀完即釋放，只快取精簡表。"""
     raw = ms.fetch_market_raw()
-    return ms.build_market_table(raw), raw["errors"]
+    table, errors = ms.build_market_table(raw), raw["errors"]
+    del raw
+    return table, errors
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
 def market_name_map() -> dict[str, str]:
     try:
         df, _ = load_market_table()
@@ -826,9 +839,9 @@ def market_name_map() -> dict[str, str]:
         return {}
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, max_entries=20, show_spinner=False)
 def load_histories(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
-    """批次下載近 6 個月日 K（MA60 需要至少 60 根）。"""
+    """批次下載近 6 個月日 K（MA60 需要至少 60 根）。只保留 Close、Volume 兩欄並轉成 float32。"""
     if not symbols:
         return {}
     raw = yf.download(list(symbols), period="6mo", group_by="ticker", auto_adjust=False,
@@ -836,9 +849,10 @@ def load_histories(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
     out = {}
     for s in symbols:
         try:
-            out[s] = raw[s].dropna(subset=["Close"])
+            out[s] = raw[s][["Close", "Volume"]].dropna(subset=["Close"]).astype("float32")
         except KeyError:
             continue
+    del raw
     return out
 
 
@@ -1153,7 +1167,7 @@ def page_scan() -> None:
             st.warning(f"目前顯示的是「{screen['strategy']}」的結果，切換策略後請重新按「開始全市場海選」。")
         total, common, liquid, matched, stage1_n, final_n = screen["funnel"]
         f1, f2, f3, f4, f5 = st.columns(5)
-        f1.metric("官方總表 4 碼代號", f"{total:,}")
+        f1.metric("官方總表股票＋ETF", f"{total:,}")
         f2.metric("普通股", f"{common:,}")
         f3.metric(f"成交 ≥ {ms.MIN_LOTS:,} 張", f"{liquid:,}")
         f4.metric("符合策略條件", f"{matched:,}")
@@ -1453,7 +1467,7 @@ def page_stock() -> None:
                                        "零漂移：只保留波動，適合檢視純風險。")
             zero_drift = drift_mode != "歷史漂移"
 
-            params, paths, summ = run_monte_carlo(symbol, full["Close"], float(support), float(resistance),
+            params, view, summ = run_monte_carlo(symbol, full["Close"], float(support), float(resistance),
                                                   sim_days, sim_n, zero_drift)
             s0 = summ["s0"]
 
@@ -1472,11 +1486,11 @@ def page_stock() -> None:
                       f"{summ['var95_pct'] * 100:+.1f}%", delta_color="inverse",
                       help=f"有 95% 的模擬路徑到期價格高於此價；最差 5% 情境的平均價（CVaR）為 {summ['cvar95_price']:,.2f}。")
 
-            st.plotly_chart(fan_chart(full, paths, summ), width="stretch")
+            st.plotly_chart(fan_chart(full, view, summ), width="stretch")
 
             h_col, s_col = st.columns([1.3, 1])
             with h_col:
-                st.plotly_chart(final_hist_chart(paths, summ), width="stretch")
+                st.plotly_chart(final_hist_chart(view["final"], summ), width="stretch")
             with s_col:
                 st.markdown("**模擬參數與分位數**")
                 drift_text = "0%（零漂移）" if zero_drift else f"{params['ann_return'] * 100:+.1f}%"
