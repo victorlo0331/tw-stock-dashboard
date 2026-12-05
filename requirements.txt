@@ -5,3 +5,5 @@ plotly
 feedparser
 beautifulsoup4
 google-genai
+numpy
+scipy

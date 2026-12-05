@@ -7,12 +7,15 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 import feedparser
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 from bs4 import BeautifulSoup
 from plotly.subplots import make_subplots
+
+import scenarios as mc
 
 # 台股習慣：上漲紅、下跌綠
 UP_COLOR = "#e53935"
@@ -674,6 +677,63 @@ def trend_light(score: int) -> tuple[str, str]:
     return "🟡 觀望", "#f9a825"
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def run_monte_carlo(symbol: str, close: pd.Series, support: float, resistance: float,
+                    days: int, n_sims: int, zero_drift: bool):
+    params = mc.estimate_params(close)
+    mu = 0.0 if zero_drift else params["mu"]
+    seed = mc.stable_seed(symbol, close.index[-1].date(), days, n_sims, zero_drift)
+    paths = mc.simulate_gbm(float(close.iloc[-1]), mu, params["sigma"], days, n_sims, seed)
+    summ = mc.summarize(paths, float(close.iloc[-1]), support, resistance, mu, params["sigma"])
+    return params, paths, summ
+
+
+def fan_chart(full: pd.DataFrame, paths: np.ndarray, summ: dict, n_lines: int = 50) -> go.Figure:
+    hist = full["Close"].iloc[-60:]
+    days = paths.shape[1] - 1
+    future = pd.bdate_range(hist.index[-1] + pd.Timedelta(days=1), periods=days)
+    x = [hist.index[-1], *future]
+    q = np.percentile(paths, [5, 25, 50, 75, 95], axis=0)
+
+    fig = go.Figure()
+    # 隨機路徑淡線：合併成一條 trace（以 None 斷開）提升效能
+    xs, ys = [], []
+    for p in paths[:n_lines]:
+        xs += [*x, None]
+        ys += [*p, None]
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{n_lines} 條隨機路徑",
+                             line=dict(color="rgba(120,144,156,0.25)", width=1), hoverinfo="skip"))
+    for lo, hi, label, color in ((q[0], q[4], "90% 信賴區間", "rgba(30,136,229,0.15)"),
+                                 (q[1], q[3], "50% 信賴區間", "rgba(30,136,229,0.30)")):
+        fig.add_trace(go.Scatter(x=x, y=hi, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=x, y=lo, mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor=color, name=label, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=x, y=q[2], mode="lines", name="中位數預測",
+                             line=dict(color="#0d47a1", width=2.5)))
+    fig.add_trace(go.Scatter(x=hist.index, y=hist, mode="lines", name="歷史收盤",
+                             line=dict(color="#212121", width=2)))
+    fig.add_hline(y=summ["resistance"], line_dash="dot", line_color=UP_COLOR,
+                  annotation_text=f"20 日壓力 {summ['resistance']:,.2f}", annotation_position="top left")
+    fig.add_hline(y=summ["support"], line_dash="dot", line_color=DOWN_COLOR,
+                  annotation_text=f"20 日支撐 {summ['support']:,.2f}", annotation_position="bottom left")
+    fig.update_layout(height=520, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10),
+                      legend=dict(orientation="h", y=1.06, x=0), yaxis_title="股價")
+    return fig
+
+
+def final_hist_chart(paths: np.ndarray, summ: dict) -> go.Figure:
+    fig = go.Figure(go.Histogram(x=paths[:, -1], nbinsx=60, marker_color="rgba(30,136,229,0.6)",
+                                 name="到期價格分佈"))
+    for key, label, color in (("p10", "悲觀 P10", DOWN_COLOR), ("p50", "中位數", "#0d47a1"),
+                              ("p90", "樂觀 P90", UP_COLOR)):
+        fig.add_vline(x=summ[key], line_dash="dash", line_color=color,
+                      annotation_text=f"{label} {summ[key]:,.0f}")
+    fig.add_vline(x=summ["s0"], line_color="#212121", annotation_text="現價", annotation_position="bottom right")
+    fig.update_layout(height=300, margin=dict(l=10, r=10, t=30, b=10), showlegend=False,
+                      xaxis_title="到期價格", yaxis_title="路徑數")
+    return fig
+
+
 def stock_snapshot(symbol: str, period: str) -> dict | None:
     try:
         _, full = load_history(symbol, period)
@@ -968,8 +1028,8 @@ score, factors = score_signals(full)
 label, label_color = score_label(score)
 buys, risks = trade_points(full, support, resistance)
 
-tab_short, tab_long, tab_scan = st.tabs(
-    ["📈 短線技術與新聞買賣點", "🔭 產業願景與未來性評估", "🔍 潛力股雷達"]
+tab_short, tab_long, tab_scan, tab_sim = st.tabs(
+    ["📈 短線技術與新聞買賣點", "🔭 產業願景與未來性評估", "🔍 潛力股雷達", "🎲 未來走勢模擬與全劇本推演"]
 )
 
 with tab_short:
@@ -1238,6 +1298,106 @@ with tab_scan:
                     st.markdown(scan_ai["text"].replace("$", r"\$"))
 
         st.caption("⚠️ 潛力分數為量化規則計算，基本面資料來自 Yahoo Finance，可能有缺漏或延遲；僅供研究參考。")
+
+# =====================================================================
+# 未來走勢模擬與全劇本推演
+# =====================================================================
+with tab_sim:
+    st.subheader("🎲 蒙地卡羅千次股價模擬")
+    st.caption("以過去 1 年日報酬率與波動率，用幾何布朗運動（GBM）模擬大量未來股價路徑，"
+               "估計各價位與劇本的發生機率。")
+    o1, o2, o3 = st.columns([1, 1, 1.4])
+    sim_days = o1.select_slider("模擬天數（交易日）", options=[30, 60, 90], value=30)
+    sim_n = o2.select_slider("模擬次數", options=[500, 1000, 2000, 5000], value=1000)
+    drift_mode = o3.radio("漂移假設", ["歷史漂移", "零漂移（保守）"], horizontal=True,
+                          help="歷史漂移：沿用過去 1 年平均報酬，強勢股會偏樂觀。"
+                               "零漂移：只保留波動，適合檢視純風險。")
+    zero_drift = drift_mode != "歷史漂移"
+
+    params, paths, summ = run_monte_carlo(symbol, full["Close"], float(support), float(resistance),
+                                          sim_days, sim_n, zero_drift)
+    s0 = summ["s0"]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric(f"{sim_days} 日後上漲機率", f"{summ['prob_up'] * 100:.1f}%",
+              f"解析解 {summ['prob_up_theory'] * 100:.1f}%", delta_color="off")
+    k2.metric("突破 20 日壓力機率", f"{summ['prob_touch_resistance'] * 100:.1f}%",
+              f"壓力 {summ['resistance']:,.2f}", delta_color="off",
+              help="模擬期間內任一天觸及壓力價的路徑比例；到期仍站上壓力的機率為 "
+                   f"{summ['prob_close_above_resistance'] * 100:.1f}%。")
+    k3.metric("跌破 20 日支撐機率", f"{summ['prob_touch_support'] * 100:.1f}%",
+              f"支撐 {summ['support']:,.2f}", delta_color="off",
+              help="模擬期間內任一天觸及支撐價的路徑比例；到期仍在支撐之下的機率為 "
+                   f"{summ['prob_close_below_support'] * 100:.1f}%。")
+    k4.metric("95% VaR 最壞情況價格", f"{summ['var95_price']:,.2f}",
+              f"{summ['var95_pct'] * 100:+.1f}%", delta_color="inverse",
+              help=f"有 95% 的模擬路徑到期價格高於此價；最差 5% 情境的平均價（CVaR）為 {summ['cvar95_price']:,.2f}。")
+
+    st.plotly_chart(fan_chart(full, paths, summ), width="stretch")
+
+    h_col, s_col = st.columns([1.3, 1])
+    with h_col:
+        st.plotly_chart(final_hist_chart(paths, summ), width="stretch")
+    with s_col:
+        st.markdown("**模擬參數與分位數**")
+        drift_text = "0%（零漂移）" if zero_drift else f"{params['ann_return'] * 100:+.1f}%"
+        st.markdown(
+            f"- 年化報酬（漂移）：{drift_text}"
+            f"｜年化波動率：{params['ann_vol'] * 100:.1f}%\n"
+            f"- 偏態 {params['skew']:+.2f}｜超額峰度 {params['kurtosis']:.2f}"
+            f"{'（肥尾明顯，極端行情可能被低估）' if params['kurtosis'] > 1 else ''}\n"
+            f"- 🔻 悲觀 P10：**{summ['p10']:,.2f}**（{(summ['p10'] / s0 - 1) * 100:+.1f}%）\n"
+            f"- ⚖️ 基準 P50：**{summ['p50']:,.2f}**（{(summ['p50'] / s0 - 1) * 100:+.1f}%）\n"
+            f"- 🔺 樂觀 P90：**{summ['p90']:,.2f}**（{(summ['p90'] / s0 - 1) * 100:+.1f}%）"
+        )
+
+    st.markdown("**📊 模擬劇本基準機率**（依到期報酬切分，AI 推演以此為錨點）")
+    sc_cols = st.columns(4)
+    for col, sc in zip(sc_cols, summ["scenarios"]):
+        with col.container(border=True):
+            st.markdown(f"**{sc['name']}**")
+            st.markdown(f"<div style='font-size:1.6rem;font-weight:600'>{sc['prob'] * 100:.1f}%</div>",
+                        unsafe_allow_html=True)
+            st.caption(f"到期價 {mc.scenario_range_text(sc)}")
+    st.caption(f"切分方式：以期間波動 σ_T（{params['ann_vol'] * np.sqrt(sim_days / 252) * 100:.1f}%）為單位，"
+               "≥ +1σ 極度樂觀、+0.3σ～+1σ 溫和偏多、±0.3σ 內區間震盪、≤ −0.3σ 悲觀回檔。")
+
+    st.divider()
+    st.subheader("🧠 AI 多角度全可能性劇本推演")
+    st.caption("🐂 多頭分析師 × 🐻 空頭風險官 × 🌏 宏觀總經觀察家，三輪推演後輸出 4 種劇本矩陣表。")
+    sim_ai_key = (symbol, str(full.index[-1].date()), sim_days, sim_n, zero_drift)
+    if not api_key:
+        st.info("填入 Gemini API Key 後即可啟動 AI 全可能性劇本推演。")
+    elif st.button("🎯 啟動 AI 全可能性劇本推演", type="primary"):
+        tech_lines = [
+            f"MA5 {last['MA5']:,.2f}、MA20 {last['MA20']:,.2f}、MA60 {last['MA60']:,.2f}",
+            f"RSI(14) {last['RSI']:.1f}；MACD DIF {last['DIF']:.2f}／訊號線 {last['DEA']:.2f}",
+            f"近 20 日支撐 {support:,.2f}、壓力 {resistance:,.2f}；量比 {vol_ratio:.2f}",
+            f"系統趨勢評分 {score}/100（{label}）",
+        ]
+        fundamental_lines = [
+            f"產業：{fund.get('sector') or '無資料'}／{fund.get('industry') or '無資料'}",
+            f"本益比 TTM {fmt_num(fund.get('trailingPE'))}、預估 {fmt_num(fund.get('forwardPE'))}",
+            f"營收成長 {fmt_pct(fund.get('revenueGrowth'))}、毛利率 {fmt_pct(fund.get('grossMargins'))}、"
+            f"ROE {fmt_pct(fund.get('returnOnEquity'))}",
+        ]
+        prompt = mc.build_scenario_prompt(
+            name, symbol, drift_mode, params, summ, tech_lines, fundamental_lines,
+            [f"{fmt_time(n['published'])} {n['title']}" for n in news],
+            [f"{fmt_time(n['published'])} {n['title']}" for n in industry_news],
+        )
+        with st.spinner(f"Gemini（{model}）三方推演中，約需 30–90 秒…"):
+            try:
+                st.session_state["sim_ai"] = {"key": sim_ai_key, "text": run_gemini(api_key, model, prompt)}
+            except Exception as e:
+                st.error(f"AI 推演失敗：{e}\n\n請確認 API Key 是否正確，或在「進階」改選其他模型。")
+    sim_ai = st.session_state.get("sim_ai")
+    if sim_ai and sim_ai["key"] == sim_ai_key:
+        with st.container(border=True):
+            st.markdown(sim_ai["text"].replace("$", r"\$"))
+
+    st.caption("⚠️ 蒙地卡羅模擬假設報酬服從常態分配並以歷史波動外推，無法預測黑天鵝事件；"
+               "機率僅代表模型情境，非實際預測。")
 
 # =====================================================================
 # AI 綜合分析（短線買賣點 × 產業願景）
