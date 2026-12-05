@@ -65,13 +65,15 @@ PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
 
-# 功能導航：四個主入口，以及個股深度分析工作區的子分頁
+# 功能導航：四個主入口＋使用手冊，以及個股深度分析工作區的子分頁
 PAGE_SCAN = "🔍 全市場 Top 10 潛力股雷達"
 PAGE_BUDGET = "💰 預算智慧選股與配置"
 PAGE_BOARD = "⭐ 我的自選股總覽看板"
 PAGE_STOCK = "📈 個股深度分析工作區"
-PAGES = [PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK]
-PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock"}
+PAGE_MANUAL = "📖 系統使用手冊"
+PAGES = [PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK, PAGE_MANUAL]
+PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock",
+              PAGE_MANUAL: "manual"}
 DEFAULT_BUDGET = 10_000
 STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本"]
 
@@ -1916,7 +1918,7 @@ def plan_recommended(plan: dict) -> list[dict]:
 init_watchlist()
 
 # =====================================================================
-# 📖 系統使用手冊（左側工作欄最下方的折疊區塊）
+# 📖 系統使用手冊（左側導航選「📖 系統使用手冊」後於右側主畫面以分頁呈現）
 # =====================================================================
 USER_MANUAL: list[tuple[str, str]] = [
     ("1️⃣ 快速上手 4 步驟", """
@@ -1949,6 +1951,22 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 多數券商採「**次月退傭**」：成交時先收牌告手續費，系統會另外估算**次月退還的手續費折讓金**；
   國泰等「當下折抵」券商則直接以折扣後手續費計算。
 - 「💵 目前可用現金」用於可買股數、攤平試算與 AI 資金配置規劃。
+
+**🧮 對帳公式（與券商 APP「預估損益」一致）**
+
+| 項目 | 公式 |
+|---|---|
+| 持有成本 | 持有股數 × 買入均價（均價已含買進手續費） |
+| 預扣賣出手續費 | 現值 × 0.1425%（無條件捨去，不低於最低手續費）；當下折抵券商再乘以折數 |
+| 預扣證交稅 | 現值 × 0.3%（ETF 0.1%，無條件捨去） |
+| 帳面淨損益 | 現值 − 持有成本 − 賣出手續費 − 證交稅 |
+| 次月退傭折讓 | 賣出手續費 × (1 − 折數)（無條件捨去） |
+| 含退傭實拿 | 帳面淨損益 ＋ 次月退傭折讓 |
+
+**範例（永豐金大戶投 2 折）**：1,000 股、均價 100 元、現價 110 元
+→ 現值 110,000；賣出手續費 110,000 × 0.1425% = 156 元；證交稅 330 元；
+帳面淨損益 = 110,000 − 100,000 − 156 − 330 = **+9,514 元**；
+次月退傭 156 × 0.8 = 124 元 → 含退傭實拿約 **+9,638 元**。
 """),
     ("4️⃣ 全球連動與 AI 實證防幻覺機制", """
 - 🌏 **全球指標**：同步抓取費城半導體（SOX）、那斯達克、輝達、**台積電 ADR**、美元兌台幣、原油等國際行情。
@@ -1985,12 +2003,23 @@ USER_MANUAL: list[tuple[str, str]] = [
 ]
 
 
-def render_user_manual() -> None:
-    with st.expander("📖 系統使用手冊與操作指南", expanded=False):
-        st.caption("點選下方章節展開教學 👇")
-        chapter = st.radio("章節", [t for t, _ in USER_MANUAL], key="manual_chapter",
-                           label_visibility="collapsed")
-        st.markdown(dict(USER_MANUAL)[chapter])
+MANUAL_TIPS = [
+    ("🔖 必做：加入書籤", "新增自選股或修改持倉後按 `Ctrl + D`，下次從書籤打開資料才會完整保留。"),
+    ("🧾 損益已扣成本", "損益已預扣賣出手續費與證交稅，另估次月退傭，與券商 APP 對帳一致。"),
+    ("🤖 AI 有憑有據", "每項理由都標註【數據依據】或【新聞依據】，可點原文連結查證。"),
+]
+
+
+def page_manual() -> None:
+    st.title("📖 系統使用手冊與操作指南")
+    st.caption("6 大實戰教學，點選下方分頁切換章節；左側選單可隨時切回其他功能。")
+    for col, (head, body) in zip(st.columns(len(MANUAL_TIPS)), MANUAL_TIPS):
+        with col.container(border=True):
+            st.markdown(f"**{head}**")
+            st.caption(body)
+    for tab, (_, body) in zip(st.tabs([t for t, _ in USER_MANUAL]), USER_MANUAL):
+        with tab, st.container(border=True):
+            st.markdown(body)
 
 
 with st.sidebar:
@@ -2096,9 +2125,6 @@ with st.sidebar:
     with st.expander("進階：選擇 Gemini 模型"):
         model = st.selectbox("模型", GEMINI_MODELS, index=0)
     st.caption("資料來源：Yahoo Finance、Google News（股價約有 15–20 分鐘延遲）")
-
-    st.divider()
-    render_user_manual()
 
 # 同步到網址參數，加入書籤即可保存自選股與目前查看的股票
 st.query_params["wl"] = ",".join(st.session_state.watchlist)
@@ -3253,6 +3279,8 @@ elif st.session_state.nav_page == PAGE_BUDGET:
     page_budget()
 elif st.session_state.nav_page == PAGE_BOARD:
     page_board()
+elif st.session_state.nav_page == PAGE_MANUAL:
+    page_manual()
 else:
     page_stock()
 
