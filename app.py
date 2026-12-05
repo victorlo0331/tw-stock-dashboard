@@ -794,10 +794,12 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
         hist = {**hist, **load_histories(tuple(cands["symbol"].iloc[ms.STAGE1_SIZE:]))}
         top = ms.stage2(cands, hist, strategy)
 
-    status.write("④ 為 Top 10 各自蒐集近 7 天新聞，建立事實包…")
+    status.write("④ 為 Top 10 各自蒐集近 7 天新聞與產業背景（板塊、細分產業、公司簡介），建立事實包…")
     with ThreadPoolExecutor(max_workers=5) as pool:
         news_list = list(pool.map(lambda r: recent_news(r[0], r[1]), zip(top["code"], top["name"])))
-    facts = [ms.fact_sheet(i, r, n) for i, ((_, r), n) in enumerate(zip(top.iterrows(), news_list), 1)]
+        profiles = list(pool.map(fetch_fundamentals, top["symbol"]))
+    facts = [ms.fact_sheet(i, r, n, p)
+             for i, ((_, r), n, p) in enumerate(zip(top.iterrows(), news_list, profiles), 1)]
 
     ai, ai_error = {}, None
     if api_key and facts:
@@ -1156,6 +1158,25 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
         h2.markdown(f"<div style='text-align:right'>綜合分數 <b style='font-size:1.3rem'>{fact['綜合分數']}</b></div>",
                     unsafe_allow_html=True)
 
+        # 產業領域（官方資料）＋操作週期（AI 判定，無效時改用量化規則）
+        rule_p, rule_s, rule_basis = ms.classify_horizon(fact)
+        ai_h = (ai_item or {}).get("horizon") or {}
+        ai_p = ms.normalize_horizon(str(ai_h.get("primary", "")))
+        if ai_p:
+            h_p, h_s, h_src = ai_p, ms.normalize_horizon(str(ai_h.get("secondary", ""))), "AI 判定"
+        else:
+            h_p, h_s, h_src = rule_p, rule_s, "量化規則判定"
+        if h_s == h_p:
+            h_s = None
+        sector = ms.SECTOR_ZH.get(fact.get("官方板塊") or "", fact.get("官方板塊"))
+        chips = [chip(f"🏷️ {ms.industry_label(fact)}" + (f"｜{sector}" if sector and fact.get("細分產業") else ""),
+                      "#455a64")]
+        chips.append(chip(f"⏳ {h_p}", ms.HORIZONS[h_p]))
+        if h_s:
+            chips.append(chip(f"次要：{h_s}", ms.HORIZONS[h_s], light=True))
+        st.markdown(" ".join(chips) + f"<span style='opacity:.55;font-size:12px'>　{h_src}</span>",
+                    unsafe_allow_html=True)
+
         st.markdown(
             f"<div style='font-size:1.35rem;font-weight:600'>{fact['收盤價']:,.2f} "
             f"<span style='color:{c};font-size:1rem'>{'▲' if pct > 0 else '▼' if pct < 0 else '－'} "
@@ -1174,19 +1195,36 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
 
         st.markdown("**🤖 AI 實證潛力說明**")
         if ai_item:
+            domain = str(ai_item.get("domain", "")).strip() or ms.DOMAIN_UNKNOWN
+            basis = str(ai_h.get("basis", "")).strip() if ai_p else rule_basis
             points = ms.enforce_no_news([str(p) for p in ai_item.get("points", [])], fact)
             risk = str(ai_item.get("risk", "")).strip()
+            horizon_txt = f"【{h_p}】" + (f"（次要：【{h_s}】）" if h_s else "")
+            st.markdown(
+                f"**🏷️ 所屬領域與核心關聯**：{md_escape_keep(domain)}  \n"
+                f"**⏳ 操作週期屬性定位**：{horizon_txt}　{md_escape_keep(basis)}"
+            )
             body = "\n".join(f"- {md_escape_keep(p)}" for p in points)
             if risk:
                 body += f"\n- ⚠️ **風險**：{md_escape_keep(risk)}"
             st.markdown(body)
-            issues = ms.verify_explanation("\n".join(points + ([risk] if risk else [])), fact)
+            issues = ms.verify_explanation("\n".join([domain, basis, *points] + ([risk] if risk else [])), fact)
+            if ai_h and not ai_p:
+                issues.append(f"AI 回傳的週期標籤「{ai_h.get('primary')}」不在四類之中，已改用量化規則判定")
             if issues:
                 st.warning("實證檢查發現可疑內容，請以原始數據與新聞為準：\n\n" + "\n".join(f"- {i}" for i in issues))
             else:
                 st.caption("✅ 實證檢查通過：說明中的數字都能在事實包中找到，引用的新聞都對應得到原始連結。")
+            if ai_p and ai_p != rule_p:
+                st.caption(f"ℹ️ 量化規則判定為【{rule_p}】，與 AI 判定不同；AI 可能額外考量了新聞或產業屬性，請自行斟酌。")
         elif not has_key:
             st.caption("填入 Gemini API Key 後重新海選，即可產生 AI 實證說明。下方為程式整理的原始事實。")
+            st.markdown(
+                f"**🏷️ 官方產業分類**：{ms.industry_label(fact)}"
+                + (f"（{sector}）" if sector and fact.get("細分產業") else "") + "  \n"
+                f"**⏳ 操作週期屬性定位（量化規則）**：【{h_p}】" + (f"（次要：【{h_s}】）" if h_s else "")
+                + f"　{rule_basis}"
+            )
             if not fact["近7日新聞"]:
                 st.markdown(f"- {ms.NO_NEWS_SENTENCE}。")
         else:
@@ -1205,6 +1243,14 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
         b1.button("✅ 已在自選股" if in_wl else "➕ 加入我的自選股", key=f"pick_add_{sym}",
                   on_click=add_stock, args=(sym,), disabled=in_wl, width="stretch")
         b2.button("📈 查看完整分析", key=f"pick_view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+
+
+def chip(text: str, color: str, light: bool = False) -> str:
+    """醒目的色塊標籤。"""
+    style = (f"border:1.5px solid {color};color:{color};background:transparent" if light
+             else f"background:{color};color:#fff")
+    return (f"<span style='{style};padding:3px 10px;border-radius:999px;font-size:13.5px;"
+            f"font-weight:600;display:inline-block;margin:2px 4px 2px 0'>{text}</span>")
 
 
 def md_escape_keep(text: str) -> str:

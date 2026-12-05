@@ -40,6 +40,7 @@ STRATEGIES = {
 DEFAULT_STRATEGY = next(iter(STRATEGIES))
 
 NO_NEWS_SENTENCE = "近期無公開重大新聞報導，本次入選純粹基於量價與技術面轉強"
+DOMAIN_UNKNOWN = "公開資料不足，無法判定核心關聯"
 
 SCREEN_SYSTEM_PROMPT = f"""你是台股量化研究助理，任務是只根據使用者提供的「事實包（Fact Sheet）」逐檔說明股票入選潛力名單的原因。
 
@@ -52,7 +53,126 @@ SCREEN_SYSTEM_PROMPT = f"""你是台股量化研究助理，任務是只根據�
 - 數字只能照抄事實包中的數值（可四捨五入到小數 1 位），不可自行推算新數字。
 - 新聞依據的媒體名稱與《標題》必須與事實包完全一致，不可改寫或合併標題。
 - 不得提供目標價、保證報酬或明確買賣指令。
-- 全程使用繁體中文。"""
+- 全程使用繁體中文。
+
+【所屬領域與操作週期標籤】
+- 「所屬領域與核心關聯」只能根據事實包的官方板塊、細分產業、公司簡介或新聞標題撰寫，句末標註【公司簡介依據：…】或【新聞依據：媒體《標題》】；
+  公司簡介與新聞都無法判斷時，直接寫「公開資料不足，無法判定核心關聯」。
+- 「操作週期屬性」只能從【⚡ 短期動能股】、【🌊 中期波段股】、【🏛️ 長期價值/成長股】、【🔥 話題題材股】四類中選擇，
+  並附上事實包中的量化依據。"""
+
+# 操作週期屬性：標籤 → 徽章顏色
+HORIZONS = {
+    "⚡ 短期動能股": "#ef6c00",
+    "🌊 中期波段股": "#1e88e5",
+    "🏛️ 長期價值/成長股": "#6a1b9a",
+    "🔥 話題題材股": "#d81b60",
+}
+_HORIZON_KEYS = {"短期": "⚡ 短期動能股", "中期": "🌊 中期波段股", "長期": "🏛️ 長期價值/成長股", "題材": "🔥 話題題材股",
+                 "話題": "🔥 話題題材股"}
+
+# yfinance industry → 中文（未列出者顯示英文原文）
+INDUSTRY_ZH = {
+    "Semiconductors": "半導體", "Semiconductor Equipment & Materials": "半導體設備與材料",
+    "Computer Hardware": "電腦硬體", "Electronic Components": "電子零組件",
+    "Communication Equipment": "通訊網路設備", "Consumer Electronics": "消費性電子",
+    "Electrical Equipment & Parts": "電機電子設備", "Scientific & Technical Instruments": "精密儀器",
+    "Information Technology Services": "資訊服務", "Software - Application": "應用軟體",
+    "Software - Infrastructure": "基礎軟體", "Electronics & Computer Distribution": "電子通路",
+    "Solar": "太陽能", "Marine Shipping": "航運", "Airlines": "航空",
+    "Integrated Freight & Logistics": "物流", "Auto Parts": "汽車零組件",
+    "Auto Manufacturers": "汽車製造", "Steel": "鋼鐵", "Aluminum": "鋁業", "Copper": "銅業",
+    "Chemicals": "化學", "Specialty Chemicals": "特用化學", "Oil & Gas Refining & Marketing": "石油煉製",
+    "Building Materials": "建材", "Engineering & Construction": "營建工程",
+    "Real Estate - Development": "建設開發", "Real Estate Services": "不動產服務",
+    "Banks - Regional": "銀行", "Banks - Diversified": "銀行", "Insurance - Life": "壽險",
+    "Insurance - Property & Casualty": "產險", "Capital Markets": "證券", "Credit Services": "租賃信貸",
+    "Financial Conglomerates": "金控", "Asset Management": "資產管理",
+    "Telecom Services": "電信", "Textile Manufacturing": "紡織", "Apparel Manufacturing": "成衣",
+    "Footwear & Accessories": "製鞋", "Packaged Foods": "食品", "Food Distribution": "食品通路",
+    "Grocery Stores": "零售超市", "Department Stores": "百貨", "Specialty Retail": "專門零售",
+    "Leisure": "休閒", "Lodging": "觀光飯店", "Restaurants": "餐飲",
+    "Biotechnology": "生技", "Drug Manufacturers - Specialty & Generic": "製藥",
+    "Medical Devices": "醫療器材", "Medical Instruments & Supplies": "醫療耗材",
+    "Specialty Industrial Machinery": "工業機械", "Industrial Distribution": "工業通路",
+    "Metal Fabrication": "金屬加工", "Tools & Accessories": "工具機",
+    "Paper & Paper Products": "造紙", "Packaging & Containers": "包裝",
+    "Utilities - Renewable": "綠能", "Utilities - Regulated Electric": "電力",
+    "Rubber & Plastics": "橡膠塑膠", "Furnishings, Fixtures & Appliances": "家電家具",
+    "Electronic Gaming & Multimedia": "遊戲", "Internet Content & Information": "網路服務",
+    "Pollution & Treatment Controls": "環保", "Security & Protection Services": "安控",
+    "Aerospace & Defense": "航太國防", "Farm Products": "農產品",
+    "Business Equipment & Supplies": "辦公設備與事務機器", "Conglomerates": "綜合企業",
+    "Household & Personal Products": "家用與個人用品", "Beverages - Non-Alcoholic": "飲料",
+    "Residential Construction": "住宅營建", "Infrastructure Operations": "基礎建設營運",
+    "Oil & Gas Equipment & Services": "油氣設備與服務", "Diagnostics & Research": "檢測與研究",
+    "Luxury Goods": "精品", "Recreational Vehicles": "自行車與休旅車", "Trucking": "陸運貨運",
+    "Railroads": "鐵路運輸", "Waste Management": "廢棄物處理", "Advertising Agencies": "廣告",
+    "Education & Training Services": "教育訓練", "Staffing & Employment Services": "人力資源",
+    "Specialty Business Services": "商業服務", "Consulting Services": "顧問服務",
+    "Rental & Leasing Services": "租賃服務", "Lumber & Wood Production": "木材",
+    "Other Industrial Metals & Mining": "金屬礦業", "Agricultural Inputs": "農業資材",
+    "Health Information Services": "醫療資訊", "Medical Care Facilities": "醫療院所",
+    "Pharmaceutical Retailers": "藥品零售", "Internet Retail": "電商", "Entertainment": "娛樂",
+    "Publishing": "出版", "Broadcasting": "廣播電視", "Gambling": "博弈",
+    "Travel Services": "旅遊服務", "Personal Services": "個人服務", "Auto & Truck Dealerships": "汽車經銷",
+    "Home Improvement Retail": "居家修繕零售", "Uranium": "鈾礦", "Gold": "黃金",
+    "Oil & Gas Integrated": "綜合石油", "Oil & Gas E&P": "油氣探勘", "Thermal Coal": "煤炭",
+    "Utilities - Diversified": "綜合公用事業", "Utilities - Regulated Gas": "天然氣",
+    "Utilities - Independent Power Producers": "民營電廠", "Insurance - Diversified": "綜合保險",
+    "Insurance Brokers": "保險經紀", "Mortgage Finance": "房貸金融", "Shell Companies": "控股公司",
+}
+SECTOR_ZH = {
+    "Technology": "科技", "Financial Services": "金融", "Industrials": "工業",
+    "Consumer Cyclical": "循環性消費", "Consumer Defensive": "民生消費", "Basic Materials": "原物料",
+    "Communication Services": "通訊服務", "Healthcare": "醫療保健", "Energy": "能源",
+    "Utilities": "公用事業", "Real Estate": "不動產",
+}
+
+
+def industry_label(fact: dict) -> str:
+    ind, sec = fact.get("細分產業"), fact.get("官方板塊")
+    if ind:
+        return INDUSTRY_ZH.get(ind, ind)
+    if sec:
+        return SECTOR_ZH.get(sec, sec)
+    return "產業資料不足"
+
+
+def normalize_horizon(label: str | None) -> str | None:
+    """把 AI 回傳的週期文字對應到四個標準標籤；對不上回傳 None。"""
+    if not label:
+        return None
+    for k, v in _HORIZON_KEYS.items():
+        if k in label:
+            return v
+    return None
+
+
+def classify_horizon(f: dict) -> tuple[str, str | None, str]:
+    """程式端量化規則判定（AI 未回傳或標籤無效時使用，也作為交叉比對）。回傳 (主要, 次要, 依據)。"""
+    pe, y = f.get("本益比"), f.get("殖利率%")
+    pct, vr, rsi, ret20 = (f.get(k) or 0 for k in ("漲跌幅%", "量比_今日對20日均量", "RSI14", "近20日漲跌幅%"))
+    close, ma20, ma60 = f["收盤價"], f.get("MA20") or 0, f.get("MA60") or 0
+    bull = "均線多頭排列" in f.get("均線位置", [])
+
+    theme = (pe is None or pe > 40) and (pct >= 5 or vr >= 2)
+    long_ = (pe is not None and 0 < pe <= 15 and (y or 0) >= 4) or \
+            (bull and pe is not None and 0 < pe <= 25 and (y or 0) >= 2)
+    mid = close > ma20 and close > ma60 and 50 <= rsi <= 70 and 5 <= ret20 <= 30
+    short = pct >= 5 or vr >= 2 or rsi > 70
+    strong_short = pct >= 7 or rsi > 70 or ret20 > 25 or vr >= 3  # 短線訊號強烈時優先標為短期
+
+    order = [("🔥 話題題材股", theme), ("⚡ 短期動能股", strong_short), ("🏛️ 長期價值/成長股", long_),
+             ("🌊 中期波段股", mid), ("⚡ 短期動能股", short)]
+    hits = list(dict.fromkeys(k for k, ok in order if ok))
+    if not hits:
+        hits = ["🌊 中期波段股" if close > ma20 else "⚡ 短期動能股"]
+    v = lambda x, s="": "無資料" if x is None else f"{x}{s}"  # noqa: E731
+    basis = (f"【數據依據：漲跌幅 {v(f.get('漲跌幅%'), '%')}、量比 {v(f.get('量比_今日對20日均量'))}、"
+             f"RSI14 {v(f.get('RSI14'))}、本益比 {v(pe)}、殖利率 {v(y, '%')}、近20日漲跌幅 {v(f.get('近20日漲跌幅%'), '%')}"
+             f"{'、均線多頭排列' if bull else ''}】")
+    return hits[0], (hits[1] if len(hits) > 1 else None), basis
 
 
 # ---------------------------------------------------------------------
@@ -264,7 +384,9 @@ def _r(v, nd=2):
     return None if v is None or (isinstance(v, float) and np.isnan(v)) else round(float(v), nd)
 
 
-def fact_sheet(rank: int, r: pd.Series, news: list[dict]) -> dict:
+def fact_sheet(rank: int, r: pd.Series, news: list[dict], profile: dict | None = None) -> dict:
+    """profile：yfinance ticker.info 的 sector、industry、longBusinessSummary。"""
+    profile = profile or {}
     return {
         "排名": rank,
         "代號": r["code"],
@@ -289,6 +411,9 @@ def fact_sheet(rank: int, r: pd.Series, news: list[dict]) -> dict:
         "第一階段分數": _r(r["s1"], 1),
         "第二階段技術分數": int(r["s2"]),
         "綜合分數": _r(r["score"], 1),
+        "官方板塊": profile.get("sector"),
+        "細分產業": profile.get("industry"),
+        "公司簡介": (profile.get("longBusinessSummary") or "")[:600] or None,
         "近7日新聞": [{"媒體": n["source"], "標題": n["title"], "日期": n["date"], "連結": n["link"]}
                    for n in news],
     }
@@ -306,9 +431,26 @@ def build_screen_prompt(strategy: str, facts: list[dict]) -> str:
 {json.dumps(slim, ensure_ascii=False, indent=1)}
 
 請逐檔說明「為什麼有潛力」，並只輸出以下 JSON（不要有其他文字）：
-{{"stocks": [{{"code": "代號", "points": ["潛力理由 1【數據依據：…】", "潛力理由 2【新聞依據：媒體《標題》】"], "risk": "一句風險提醒【數據依據：…】"}}]}}
+{{"stocks": [{{
+  "code": "代號",
+  "domain": "一句話：所屬產業領域、主要業務、與什麼趨勢或供應鏈相關【公司簡介依據：…】或【新聞依據：媒體《標題》】",
+  "horizon": {{"primary": "四類之一", "secondary": "四類之一或空字串", "basis": "判定理由【數據依據：…】"}},
+  "points": ["潛力理由 1【數據依據：…】", "潛力理由 2【新聞依據：媒體《標題》】"],
+  "risk": "一句風險提醒【數據依據：…】"
+}}]}}
 要求：
 - stocks 必須剛好 {len(facts)} 筆、依排名排序，code 與事實包一致。
+- domain：只能根據「官方板塊」「細分產業」「公司簡介」（英文原文，請用繁體中文轉述）或新聞標題；
+  三者都無法判斷時寫「{DOMAIN_UNKNOWN}」，不得用常識補充未出現的產品、客戶或訂單。
+- horizon.primary／secondary 只能是：「⚡ 短期動能股」「🌊 中期波段股」「🏛️ 長期價值/成長股」「🔥 話題題材股」。
+  判定參考（以事實包數據為準）：
+  · 🏛️ 長期價值/成長股：本益比 0～15 且殖利率 ≥ 4%，或均線多頭排列且本益比 ≤ 25、殖利率 ≥ 2%
+  · 🌊 中期波段股：站上 20 與 60 日均線、RSI 50～70、近 20 日漲幅 5～30%
+  · ⚡ 短期動能股：單日漲幅 ≥ 5%、量比 ≥ 2 或 RSI > 70
+  · 🔥 話題題材股：本益比缺漏或 > 40（缺乏基本面支撐），主要靠爆量與新聞消息推動
+  · 若單日漲幅 ≥ 7%、RSI > 70、近 20 日漲幅 > 25% 或量比 ≥ 3，代表短線過熱，primary 應優先標為「⚡ 短期動能股」，
+    長期或中期屬性改放 secondary
+- horizon.basis 必須引用事實包中的數字，例如「PE 8.3 且殖利率 8.66%」。
 - 每檔 points 3～4 點，每一點結尾都必須有【數據依據：…】或【新聞依據：…】。
 - 「近7日新聞」為空的股票，points 第一點必須是：「{NO_NEWS_SENTENCE}」，且不得出現任何【新聞依據】。
 - 風險提醒可引用 RSI 過熱、跌破均線、本益比偏高、量能不足等事實包中的數據。"""
@@ -361,7 +503,7 @@ def verify_explanation(text: str, fact: dict) -> list[str]:
     if not titles and "新聞依據" in text:
         issues.append("事實包無新聞，卻出現【新聞依據】")
     lines = [ln for ln in re.split(r"\n+", text) if ln.strip()]
-    missing = [ln for ln in lines if "依據" not in ln and NO_NEWS_SENTENCE not in ln]
+    missing = [ln for ln in lines if "依據" not in ln and NO_NEWS_SENTENCE not in ln and DOMAIN_UNKNOWN not in ln]
     if missing:
         issues.append(f"{len(missing)} 句理由未標註依據來源")
     return issues
