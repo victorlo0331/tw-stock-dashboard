@@ -6,6 +6,10 @@
 - 櫃買中心 tpex_mainboard_daily_close_quotes：SecuritiesCompanyCode、CompanyName、Close、Change、
   TradingShares（股）、TransactionAmount
 - 櫃買中心 tpex_mainboard_peratio_analysis：SecuritiesCompanyCode、PriceEarningRatio、YieldRatio、PriceBookRatio
+- 公司基本資料 t187ap03_L／mopsfin_t187ap03_O：全名、產業別代碼、實收資本額、成立與上市櫃日期
+- 月營收 t187ap05_L／mopsfin_t187ap05_O：中文產業別、營收年增率
+- 綜合損益表 t187ap06_L_ci／mopsfin_t187ap06_O_ci：毛利率
+- 公開資訊觀測站 t05st03（逐檔）：主要經營業務（OpenAPI 沒有這個欄位）
 
 本模組不依賴 Streamlit；快取由 app.py 包裝。
 """
@@ -26,6 +30,29 @@ TWSE_DAY = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
 TWSE_PE = "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL"
 TPEX_DAY = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
 TPEX_PE = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"
+
+# 公司基本資料（產業別代碼、全名、資本額、成立日）、月營收（中文產業別、營收年增率）、綜合損益表（毛利率）
+TWSE_PROFILE = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
+TPEX_PROFILE = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
+TWSE_REVENUE = "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"
+TPEX_REVENUE = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"
+TWSE_INCOME = "https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci"
+TPEX_INCOME = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_ci"
+# 公開資訊觀測站「公司基本資料」：OpenAPI 沒有「主要經營業務」，只有這裡有（逐檔查詢）
+MOPS_PROFILE = "https://mops.twse.com.tw/mops/api/t05st03"
+
+# 證交所／櫃買中心產業別代碼 → 中文（月營收表查不到中文名稱時使用）
+INDUSTRY_CODE_ZH = {
+    "01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械",
+    "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業",
+    "12": "汽車工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險",
+    "18": "貿易百貨", "19": "綜合", "20": "其他", "21": "化學工業", "22": "生技醫療業",
+    "23": "油電燃氣業", "24": "半導體業", "25": "電腦及週邊設備業", "26": "光電業",
+    "27": "通信網路業", "28": "電子零組件業", "29": "電子通路業", "30": "資訊服務業",
+    "31": "其他電子業", "32": "文化創意業", "33": "農業科技業", "34": "電子商務",
+    "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活", "80": "管理股票",
+    "91": "存託憑證",
+}
 
 MIN_LOTS = 1500          # 日成交量下限（張）
 STAGE1_SIZE = 20         # 第一階段候選數
@@ -57,8 +84,11 @@ SCREEN_SYSTEM_PROMPT = f"""你是台股量化研究助理，任務是只根據�
 - 全程使用繁體中文。
 
 【所屬領域與操作週期標籤】
-- 「所屬領域與核心關聯」只能根據事實包的官方板塊、細分產業、公司簡介或新聞標題撰寫，句末標註【公司簡介依據：…】或【新聞依據：媒體《標題》】；
-  公司簡介與新聞都無法判斷時，直接寫「公開資料不足，無法判定核心關聯」。
+- 「所屬領域與核心關聯」優先根據事實包的「官方產業別」與「主要經營業務」（證交所／櫃買中心／公開資訊觀測站官方資料），
+  再參考官方板塊、細分產業、公司簡介（Yahoo Finance）與新聞標題撰寫，
+  句末標註【官方資料依據：產業別…／主要經營業務…】、【公司簡介依據：…】或【新聞依據：媒體《標題》】。
+- 本益比、殖利率或財務比率缺漏「不代表」無法判斷產業領域；只要有官方產業別或主要經營業務，就必須寫出具體領域與業務。
+  只有在官方產業別、主要經營業務、公司簡介與新聞全部缺漏時，才可寫「公開資料不足，無法判定核心關聯」。
 - 「操作週期屬性」只能從【⚡ 短期動能股】、【🌊 中期波段股】、【🏛️ 長期價值/成長股】、【🔥 話題題材股】四類中選擇，
   並附上事實包中的量化依據。"""
 
@@ -132,12 +162,15 @@ SECTOR_ZH = {
 
 
 def industry_label(fact: dict) -> str:
+    """產業標籤：證交所／櫃買官方中文產業別 → yfinance 細分產業 → yfinance 板塊。"""
+    if fact.get("官方產業別"):
+        return fact["官方產業別"]
     ind, sec = fact.get("細分產業"), fact.get("官方板塊")
     if ind:
         return INDUSTRY_ZH.get(ind, ind)
     if sec:
         return SECTOR_ZH.get(sec, sec)
-    return "產業資料不足"
+    return "產業別未公開"
 
 
 def normalize_horizon(label: str | None) -> str | None:
@@ -190,16 +223,30 @@ class _LenientSSLAdapter(HTTPAdapter):
         return super().init_poolmanager(*args, **kwargs)
 
 
-def _get_json(url: str) -> list[dict]:
-    headers = {"User-Agent": "Mozilla/5.0 (tw-stock-dashboard)", "Accept": "application/json"}
+_HEADERS = {"User-Agent": "Mozilla/5.0 (tw-stock-dashboard)", "Accept": "application/json"}
+
+
+def _request(method: str, url: str, **kw) -> requests.Response:
+    """三段式 SSL 處理：一般驗證 → 寬鬆旗標（仍驗證憑證）→ 最後才對這些公開唯讀資料關閉驗證。"""
+    kw.setdefault("headers", _HEADERS)
+    kw.setdefault("timeout", 30)
     try:
-        r = requests.get(url, headers=headers, timeout=30)
+        r = requests.request(method, url, **kw)
     except requests.exceptions.SSLError:
         s = requests.Session()
         s.mount("https://", _LenientSSLAdapter())
-        r = s.get(url, headers=headers, timeout=30)
+        try:
+            r = s.request(method, url, **kw)
+        except requests.exceptions.SSLError:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            r = requests.request(method, url, verify=False, **kw)
     r.raise_for_status()
-    return r.json()
+    return r
+
+
+def _get_json(url: str) -> list[dict]:
+    return _request("GET", url).json()
 
 
 def to_float(v) -> float | None:
@@ -277,6 +324,102 @@ def build_market_table(raw: dict) -> pd.DataFrame:
     df = df.drop(columns=["shares"])
     df[["market", "suffix"]] = df[["market", "suffix"]].astype("category")
     return df
+
+
+# ---------------------------------------------------------------------
+# 官方公司基本資料（產業別、主要經營業務、資本額、營收成長、毛利率）
+# ---------------------------------------------------------------------
+def _ymd(s) -> str | None:
+    s = str(s or "").strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:]}"
+    m = re.match(r"^(\d{2,3})/(\d{1,2})/(\d{1,2})$", s)  # 民國 87/07/18
+    if m:
+        return f"{int(m[1]) + 1911}-{int(m[2]):02d}-{int(m[3]):02d}"
+    return None
+
+
+def fetch_company_profiles() -> tuple[dict[str, dict], list[str]]:
+    """上市＋上櫃全部公司（約 2,000 檔）的官方基本資料，回傳 (代號 → 精簡欄位, 錯誤清單)。
+
+    合併三種官方 OpenAPI，只保留需要的欄位（原始 JSON 約 7 MB，精簡後約 1 MB 以下）：
+    - 基本資料：公司全名、產業別代碼、實收資本額、成立日期、上市櫃日期
+    - 月營收：中文產業別、最新月營收年增率、累計營收年增率
+    - 綜合損益表：本年累計毛利率
+    """
+    out: dict[str, dict] = {}
+    errors: list[str] = []
+
+    def load(key, url):
+        try:
+            return _get_json(url)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{key}: {type(e).__name__}")
+            return []
+
+    for r in load("twse_profile", TWSE_PROFILE):
+        code = str(r.get("公司代號", "")).strip()
+        out[code] = {"公司全名": r.get("公司名稱", "").strip(), "市場": "上市",
+                     "產業別": INDUSTRY_CODE_ZH.get(str(r.get("產業別", "")).strip()),
+                     "實收資本額億元": _round((to_float(r.get("實收資本額")) or 0) / 1e8, 2) or None,
+                     "成立日期": _ymd(r.get("成立日期")), "上市櫃日期": _ymd(r.get("上市日期"))}
+    for r in load("tpex_profile", TPEX_PROFILE):
+        code = str(r.get("SecuritiesCompanyCode", "")).strip()
+        out[code] = {"公司全名": r.get("CompanyName", "").strip(), "市場": "上櫃",
+                     "產業別": INDUSTRY_CODE_ZH.get(str(r.get("SecuritiesIndustryCode", "")).strip()),
+                     "實收資本額億元": _round((to_float(r.get("Paidin.Capital.NTDollars")) or 0) / 1e8, 2) or None,
+                     "成立日期": _ymd(r.get("DateOfIncorporation")), "上市櫃日期": _ymd(r.get("DateOfListing"))}
+
+    for key, url in (("twse_revenue", TWSE_REVENUE), ("tpex_revenue", TPEX_REVENUE)):
+        for r in load(key, url):
+            code = str(r.get("公司代號", "")).strip()
+            if code not in out:
+                continue
+            d = out[code]
+            if (ind := str(r.get("產業別", "")).strip()):
+                d["產業別"] = ind  # 月營收表直接提供中文產業別，比代碼對照更完整
+            ym = str(r.get("資料年月", "")).strip()
+            if len(ym) == 5 and ym.isdigit():
+                d["營收資料年月"] = f"{int(ym[:3]) + 1911}-{ym[3:]}"
+            d["月營收年增率%"] = _round(to_float(r.get("營業收入-去年同月增減(%)")), 2)
+            d["累計營收年增率%"] = _round(to_float(r.get("累計營業收入-前期比較增減(%)")), 2)
+
+    for key, url, code_key, year_key, q_key in (
+            ("twse_income", TWSE_INCOME, "公司代號", "年度", "季別"),
+            ("tpex_income", TPEX_INCOME, "SecuritiesCompanyCode", "Year", "Season")):
+        for r in load(key, url):
+            code = str(r.get(code_key, "")).strip()
+            rev, gp = to_float(r.get("營業收入")), to_float(r.get("營業毛利（毛損）淨額"))
+            if code in out and rev and rev > 0 and gp is not None:
+                out[code]["毛利率%"] = _round(gp / rev * 100, 2)
+                y, q = str(r.get(year_key, "")).strip(), str(r.get(q_key, "")).strip()
+                if y.isdigit():
+                    out[code]["財報期間"] = f"{int(y) + 1911} 年前 {q} 季累計"
+    return out, errors
+
+
+def _round(v, nd=2):
+    return None if v is None else round(float(v), nd)
+
+
+def fetch_main_business(code: str) -> dict:
+    """公開資訊觀測站「公司基本資料」：主要經營業務＋中文產業別（逐檔查詢，查無時回傳空 dict）。"""
+    r = _request("POST", MOPS_PROFILE, json={"companyId": code},
+                 headers={**_HEADERS, "Content-Type": "application/json"}, timeout=15)
+    res = (r.json() or {}).get("result") or {}
+    val = lambda k: str((res.get(k) or {}).get("value") or "").strip()  # noqa: E731
+    biz = re.sub(r"[、，,]{2,}", "、", val("mainBusiness")).strip("、，, ")
+    biz = re.sub(r"\s+", " ", biz)
+    return {k: v for k, v in {
+        "主要經營業務": biz[:500] or None,
+        "產業別": val("industryCategory") or None,
+        "公司全名": val("companyName") or None,
+    }.items() if v}
+
+
+def official_profile(code: str, profiles: dict[str, dict], business: dict | None = None) -> dict:
+    """合併官方總表與觀測站逐檔資料；觀測站的產業別與全名優先。"""
+    return {**profiles.get(code, {}), **(business or {})}
 
 
 def filter_common_liquid(df: pd.DataFrame, min_lots: float = MIN_LOTS) -> pd.DataFrame:
@@ -397,9 +540,11 @@ def _r(v, nd=2):
     return None if v is None or (isinstance(v, float) and np.isnan(v)) else round(float(v), nd)
 
 
-def fact_sheet(rank: int, r: pd.Series, news: list[dict], profile: dict | None = None) -> dict:
-    """profile：yfinance ticker.info 的 sector、industry、longBusinessSummary。"""
-    profile = profile or {}
+def fact_sheet(rank: int, r: pd.Series, news: list[dict], profile: dict | None = None,
+               official: dict | None = None) -> dict:
+    """profile：yfinance ticker.info 的 sector、industry、longBusinessSummary（中小型股常缺漏）。
+    official：official_profile() 的官方資料（產業別、主要經營業務、資本額、營收年增率、毛利率）。"""
+    profile, official = profile or {}, official or {}
     return {
         "排名": rank,
         "代號": r["code"],
@@ -424,6 +569,15 @@ def fact_sheet(rank: int, r: pd.Series, news: list[dict], profile: dict | None =
         "第一階段分數": _r(r["s1"], 1),
         "第二階段技術分數": int(r["s2"]),
         "綜合分數": _r(r["score"], 1),
+        "官方產業別": official.get("產業別"),
+        "主要經營業務": official.get("主要經營業務"),
+        "公司全名": official.get("公司全名"),
+        "實收資本額億元": official.get("實收資本額億元"),
+        "成立日期": official.get("成立日期"),
+        "營收資料年月": official.get("營收資料年月"),
+        "月營收年增率%": official.get("月營收年增率%"),
+        "累計營收年增率%": official.get("累計營收年增率%"),
+        "毛利率%": official.get("毛利率%"),
         "官方板塊": profile.get("sector"),
         "細分產業": profile.get("industry"),
         "公司簡介": (profile.get("longBusinessSummary") or "")[:600] or None,
@@ -446,15 +600,18 @@ def build_screen_prompt(strategy: str, facts: list[dict]) -> str:
 請逐檔說明「為什麼有潛力」，並只輸出以下 JSON（不要有其他文字）：
 {{"stocks": [{{
   "code": "代號",
-  "domain": "一句話：所屬產業領域、主要業務、與什麼趨勢或供應鏈相關【公司簡介依據：…】或【新聞依據：媒體《標題》】",
+  "domain": "一句話：所屬產業領域、主要業務、與什麼趨勢或供應鏈相關【官方資料依據：…】、【公司簡介依據：…】或【新聞依據：媒體《標題》】",
   "horizon": {{"primary": "四類之一", "secondary": "四類之一或空字串", "basis": "判定理由【數據依據：…】"}},
   "points": ["潛力理由 1【數據依據：…】", "潛力理由 2【新聞依據：媒體《標題》】"],
   "risk": "一句風險提醒【數據依據：…】"
 }}]}}
 要求：
 - stocks 必須剛好 {len(facts)} 筆、依排名排序，code 與事實包一致。
-- domain：只能根據「官方板塊」「細分產業」「公司簡介」（英文原文，請用繁體中文轉述）或新聞標題；
-  三者都無法判斷時寫「{DOMAIN_UNKNOWN}」，不得用常識補充未出現的產品、客戶或訂單。
+- domain：優先根據「官方產業別」「主要經營業務」（官方中文資料），其次「官方板塊」「細分產業」「公司簡介」
+  （Yahoo 英文原文，請用繁體中文轉述）與新聞標題，綜合寫出具體的產業領域、產品與相關趨勢；
+  財務比率缺漏不影響 domain 的判斷。只有上述資料「全部」缺漏時才寫「{DOMAIN_UNKNOWN}」，
+  不得用常識補充未出現的產品、客戶或訂單。
+- 「月營收年增率%」「累計營收年增率%」「毛利率%」為官方財報數據，可作為潛力理由或風險的【數據依據】；值為 null 代表官方未公布，不得自行估算。
 - horizon.primary／secondary 只能是：「⚡ 短期動能股」「🌊 中期波段股」「🏛️ 長期價值/成長股」「🔥 話題題材股」。
   判定參考（以事實包數據為準）：
   · 🏛️ 長期價值/成長股：本益比 0～15 且殖利率 ≥ 4%，或均線多頭排列且本益比 ≤ 25、殖利率 ≥ 2%

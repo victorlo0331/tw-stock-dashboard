@@ -321,6 +321,61 @@ def fetch_fundamentals(symbol: str) -> dict:
     return {k: info.get(k) for k in keys}
 
 
+@st.cache_data(ttl=86400, max_entries=1, show_spinner=False)
+def load_company_profiles() -> dict[str, dict]:
+    """證交所＋櫃買中心全部公司官方基本資料（24 小時快取）。全部失敗時拋錯，不把空結果快取 24 小時。"""
+    profiles, errors = ms.fetch_company_profiles()
+    if not profiles:
+        raise RuntimeError(f"官方公司基本資料讀取失敗：{'、'.join(errors)}")
+    return profiles
+
+
+@st.cache_data(ttl=86400, max_entries=200, show_spinner=False)
+def load_main_business(code: str) -> dict:
+    """公開資訊觀測站逐檔「主要經營業務」（24 小時快取；失敗時拋錯、不快取）。"""
+    return ms.fetch_main_business(code)
+
+
+def official_info(symbol: str) -> dict:
+    """三層資料的第一、二層：官方中文產業別＋主要經營業務＋資本額，加上證交所／櫃買的本益比、殖利率。"""
+    code = symbol.split(".")[0]
+    try:
+        profiles = load_company_profiles()
+    except Exception:
+        profiles = {}
+    try:
+        business = load_main_business(code) if ms.COMMON_STOCK_RE.match(code) else {}
+    except Exception:
+        business = {}
+    info = ms.official_profile(code, profiles, business)
+    try:
+        market, _ = load_market_table()
+        row = market[market["code"] == code]
+        if not row.empty:
+            r = row.iloc[0]
+            for key, col in (("本益比", "pe"), ("殖利率%", "yield"), ("股價淨值比", "pb")):
+                if pd.notna(r[col]):
+                    info[key] = float(r[col])
+    except Exception:
+        pass
+    return info
+
+
+def fill_fundamentals(fund: dict, off: dict) -> dict:
+    """yfinance 缺漏的本益比、營收成長率、毛利率改用官方資料補齊，並記錄每個欄位的來源。"""
+    f = {**fund, "official": off, "sources": {}}
+    if not isinstance(f.get("trailingPE"), (int, float)) and off.get("本益比"):
+        f["trailingPE"] = off["本益比"]
+        f["sources"]["trailingPE"] = "證交所／櫃買本益比"
+    if not isinstance(f.get("revenueGrowth"), (int, float)) and off.get("累計營收年增率%") is not None:
+        f["revenueGrowth"] = off["累計營收年增率%"] / 100
+        f["sources"]["revenueGrowth"] = f"官方月營收：累計至 {off.get('營收資料年月', '最新月份')} 年增"
+    if not isinstance(f.get("grossMargins"), (int, float)) and off.get("毛利率%") is not None:
+        f["grossMargins"] = off["毛利率%"] / 100
+        f["sources"]["grossMargins"] = f"官方財報：{off.get('財報期間', '最新一季累計')}"
+    return f
+
+
 def industry_topic(symbol: str, name: str, fund: dict) -> str:
     if symbol in STOCK_TOPICS:
         return STOCK_TOPICS[symbol]
@@ -328,7 +383,26 @@ def industry_topic(symbol: str, name: str, fund: dict) -> str:
         return INDUSTRY_TOPICS[fund["industry"]]
     if fund.get("sector") in SECTOR_TOPICS:
         return SECTOR_TOPICS[fund["sector"]]
+    official_industry = (fund.get("official") or {}).get("產業別")
+    if official_industry and official_industry not in ("其他", "綜合", "其他電子業"):
+        return f"台灣 {official_industry.removesuffix('業')} 產業 展望"
     return f"{name} 產業 展望"
+
+
+def official_lines(fund: dict) -> str:
+    """給 AI 的官方產業背景區塊。"""
+    off = fund.get("official") or {}
+    v = lambda x, suffix="": "無資料" if x in (None, "") else f"{x}{suffix}"  # noqa: E731
+    return "\n".join([
+        f"- 官方產業別（證交所／櫃買中心）：{v(off.get('產業別'))}",
+        f"- 主要經營業務（公開資訊觀測站）：{v(off.get('主要經營業務'))}",
+        f"- 公司全名：{v(off.get('公司全名'))}；實收資本額：{v(off.get('實收資本額億元'), ' 億元')}；"
+        f"成立日期：{v(off.get('成立日期'))}；上市櫃日期：{v(off.get('上市櫃日期'))}",
+        f"- 官方估值（證交所 BWIBBU／櫃買本益比表）：本益比 {v(off.get('本益比'))}；殖利率 {v(off.get('殖利率%'), '%')}；"
+        f"股價淨值比 {v(off.get('股價淨值比'))}",
+        f"- 官方月營收：{v(off.get('營收資料年月'))} 單月年增 {v(off.get('月營收年增率%'), '%')}；"
+        f"累計年增 {v(off.get('累計營收年增率%'), '%')}；毛利率（{v(off.get('財報期間'))}）{v(off.get('毛利率%'), '%')}",
+    ])
 
 
 def collect_industry_news(topic: str, exclude: list[dict], limit: int = 5) -> list[dict]:
@@ -509,17 +583,34 @@ def build_prompt(name, symbol, df, change, pct, support, resistance, vol_ratio,
 【最新個股新聞標題】（時間｜來源｜標題｜波動關鍵字）
 {news_lines}
 
-【基本面與產業背景】（來源：Yahoo Finance）
+【產業背景：台灣官方資料（優先採用）】
 - 商品類型：{'ETF（請改以其追蹤指數與主要成分股的產業結構評估）' if is_etf else '個股'}
+{official_lines(fund)}
+
+【基本面數據：Yahoo Finance（缺漏欄位已用官方資料補齊並註明來源）】
 - 板塊（sector）：{fund.get('sector') or '無資料'}；細分產業（industry）：{fund.get('industry') or '無資料'}
-- 本益比 TTM：{fmt_num(fund.get('trailingPE'))}；預估本益比：{fmt_num(fund.get('forwardPE'))}
-- 營收成長率（YoY）：{fmt_pct(fund.get('revenueGrowth'))}；毛利率：{fmt_pct(fund.get('grossMargins'))}；ROE：{fmt_pct(fund.get('returnOnEquity'))}
-- 公司簡介：{summary}
+- 本益比 TTM：{fmt_num(fund.get('trailingPE'))}{src_note(fund, 'trailingPE')}；預估本益比：{fmt_num(fund.get('forwardPE'))}
+- 營收成長率（YoY）：{fmt_pct(fund.get('revenueGrowth'))}{src_note(fund, 'revenueGrowth')}；毛利率：{fmt_pct(fund.get('grossMargins'))}{src_note(fund, 'grossMargins')}；ROE：{fmt_pct(fund.get('returnOnEquity'))}
+- 公司簡介（Yahoo 英文）：{summary}
 
 【中長線產業趨勢新聞】（搜尋關鍵字：{topic}）
 {industry_lines}
 
+{DATA_GAP_RULE}
+
 {TRADE_FORMAT if mode == "trade" else VISION_FORMAT}"""
+
+
+DATA_GAP_RULE = """【資料缺漏處理原則】
+- 產業定位與未來性，請優先依據「官方產業別」「主要經營業務」，再結合個股新聞與產業趨勢新聞分析。
+- 部分財務比率顯示「無資料」時，不要以「產業資料不足」帶過，仍須完整分析產業領域、產品與未來性；
+  只在相關評分項目中簡短註明哪些數據缺漏、因此降低了該項判斷的信心。
+- 不得捏造上方未提供的財務數字。"""
+
+
+def src_note(fund: dict, key: str) -> str:
+    src = (fund.get("sources") or {}).get(key)
+    return f"（來源：{src}）" if src else ""
 
 
 TRADE_FORMAT = """請先讓 🐂 多方分析師與 🐻 空方分析師進行三輪辯論，再由 ⚖️ 裁判做出買賣點裁決。
@@ -962,12 +1053,25 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
         hist = {**hist, **load_histories(tuple(cands["symbol"].iloc[ms.STAGE1_SIZE:]))}
         top = ms.stage2(cands, hist, strategy)
 
-    status.write("④ 為 Top 10 各自蒐集近 7 天新聞與產業背景（板塊、細分產業、公司簡介），建立事實包…")
+    status.write("④ 為 Top 10 蒐集近 7 天新聞與產業背景（官方產業別＋主要經營業務優先，Yahoo 板塊與簡介備援），建立事實包…")
+    try:
+        company = load_company_profiles()
+    except Exception as e:  # noqa: BLE001
+        company = {}
+        errors = [*errors, f"company_profiles: {type(e).__name__}"]
+
+    def business(code: str) -> dict:
+        try:
+            return load_main_business(code)
+        except Exception:
+            return {}
+
     with ThreadPoolExecutor(max_workers=5) as pool:
         news_list = list(pool.map(lambda r: recent_news(r[0], r[1]), zip(top["code"], top["name"])))
         profiles = list(pool.map(fetch_fundamentals, top["symbol"]))
-    facts = [ms.fact_sheet(i, r, n, p)
-             for i, ((_, r), n, p) in enumerate(zip(top.iterrows(), news_list, profiles), 1)]
+        businesses = list(pool.map(business, top["code"]))
+    facts = [ms.fact_sheet(i, r, n, p, ms.official_profile(r["code"], company, b))
+             for i, ((_, r), n, p, b) in enumerate(zip(top.iterrows(), news_list, profiles, businesses), 1)]
 
     ai, ai_error, ai_model = {}, None, None
     if api_key and facts:
@@ -1129,6 +1233,8 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
             chips.append(chip(f"次要：{h_s}", ms.HORIZONS[h_s], light=True))
         st.markdown(" ".join(chips) + f"<span style='opacity:.55;font-size:12px'>　{h_src}</span>",
                     unsafe_allow_html=True)
+        if biz := fact.get("主要經營業務"):
+            st.caption(f"🏭 主要經營業務（公開資訊觀測站）：{md_escape(biz[:120])}{'…' if len(biz) > 120 else ''}")
 
         st.markdown(
             f"<div style='font-size:1.35rem;font-weight:600'>{fact['收盤價']:,.2f} "
@@ -1141,6 +1247,9 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
             f"成交 **{fact['成交張數']:,}** 張｜本益比 **{v(fact['本益比'])}**｜殖利率 **{v(fact['殖利率%'])}%**｜"
             f"RSI **{v(fact['RSI14'], '{:.1f}')}**｜量比 **{v(fact['量比_今日對20日均量'])}**  \n"
             f"MA5 {v(fact['MA5'])}｜MA20 {v(fact['MA20'])}｜MA60 {v(fact['MA60'])}｜近 20 日 {v(fact['近20日漲跌幅%'], '{:+.2f}')}%"
+            + (f"  \n月營收年增 **{v(fact.get('月營收年增率%'), '{:+.2f}')}%**（{fact.get('營收資料年月') or '—'}）｜"
+               f"累計年增 **{v(fact.get('累計營收年增率%'), '{:+.2f}')}%**｜毛利率 **{v(fact.get('毛利率%'))}%**"
+               if any(fact.get(k) is not None for k in ("月營收年增率%", "毛利率%")) else "")
         )
         st.markdown(" ".join(
             f":{'red' if '站上' in t or '多頭' in t else 'green'}-badge[{t}]" for t in fact["均線位置"]
@@ -1175,6 +1284,7 @@ def render_pick_card(fact: dict, ai_item: dict | None, has_key: bool, ai_error: 
             st.markdown(
                 f"**🏷️ 官方產業分類**：{ms.industry_label(fact)}"
                 + (f"（{sector}）" if sector and fact.get("細分產業") else "") + "  \n"
+                + (f"**🏭 主要經營業務**：{md_escape(fact['主要經營業務'])}  \n" if fact.get("主要經營業務") else "") +
                 f"**⏳ 操作週期屬性定位（量化規則）**：【{h_p}】" + (f"（次要：【{h_s}】）" if h_s else "")
                 + f"　{rule_basis}"
             )
@@ -1337,7 +1447,7 @@ def page_stock() -> None:
     with st.spinner("蒐集最新新聞、事件與產業資料中…"):
         news = collect_news(symbol, name)
         events = fetch_events(symbol)
-        fund = fetch_fundamentals(symbol)
+        fund = fill_fundamentals(fetch_fundamentals(symbol), official_info(symbol))
         topic = industry_topic(symbol, name, fund)
         industry_news = collect_industry_news(topic, news)
 
@@ -1486,18 +1596,42 @@ def page_stock() -> None:
             st.subheader("🏭 產業定位與基本面")
             if is_etf:
                 st.info("這是 ETF，沒有單一公司的財務數據；AI 會改以追蹤指數與主要成分股的產業結構評估。")
+            off = fund.get("official") or {}
+            yf_industry = fund.get("industry") or fund.get("sector")
+            yf_label = (ms.INDUSTRY_ZH.get(fund.get("industry") or "", fund.get("industry"))
+                        or ms.SECTOR_ZH.get(fund.get("sector") or "", fund.get("sector")))
             s1, s2, s3 = st.columns([1, 1.6, 1])
-            s1.metric("所屬板塊（sector）", fund.get("sector") or "無資料")
-            s2.metric("細分產業（industry）", fund.get("industry") or "無資料")
+            s1.metric("官方產業別", off.get("產業別") or yf_label or "未公開",
+                      help="來源：證交所／櫃買中心公司基本資料與公開資訊觀測站；查無時改用 Yahoo Finance 產業分類。")
+            s2.metric("Yahoo 細分產業", yf_label or "—", help=f"Yahoo Finance 原文：{yf_industry}" if yf_industry else None)
             cap = fund.get("marketCap")
-            s3.metric("市值", f"{cap / 1e8:,.0f} 億" if isinstance(cap, (int, float)) else "無資料")
+            if isinstance(cap, (int, float)):
+                s3.metric("市值", f"{cap / 1e8:,.0f} 億")
+            else:
+                s3.metric("實收資本額", f"{off['實收資本額億元']:,.2f} 億" if off.get("實收資本額億元") else "—")
+
+            if off.get("主要經營業務"):
+                st.markdown(f"**🏭 主要經營業務**（公開資訊觀測站）：{md_escape(off['主要經營業務'])}")
+            facts_line = [f"{k}：{off[k]}" for k in ("公司全名", "成立日期", "上市櫃日期") if off.get(k)]
+            if off.get("實收資本額億元") and isinstance(cap, (int, float)):
+                facts_line.append(f"實收資本額：{off['實收資本額億元']:,.2f} 億元")
+            if facts_line:
+                st.caption("｜".join(facts_line))
 
             m1, m2, m3, m4, m5 = st.columns(5)
-            m1.metric("本益比（TTM）", fmt_num(fund.get("trailingPE")))
-            m2.metric("預估本益比", fmt_num(fund.get("forwardPE")))
-            m3.metric("營收成長率（YoY）", fmt_pct(fund.get("revenueGrowth")))
-            m4.metric("毛利率", fmt_pct(fund.get("grossMargins")))
+            src = fund.get("sources") or {}
+            m1.metric("本益比（TTM）", fmt_num(fund.get("trailingPE")), help=src.get("trailingPE") or "來源：Yahoo Finance")
+            m2.metric("殖利率（官方）", f"{off['殖利率%']:.2f}%" if off.get("殖利率%") is not None else "—",
+                      help="來源：證交所 BWIBBU／櫃買本益比表")
+            m3.metric("營收成長率（YoY）", fmt_pct(fund.get("revenueGrowth")),
+                      help=src.get("revenueGrowth") or "來源：Yahoo Finance（最近一季年增）")
+            m4.metric("毛利率", fmt_pct(fund.get("grossMargins")), help=src.get("grossMargins") or "來源：Yahoo Finance")
             m5.metric("ROE", fmt_pct(fund.get("returnOnEquity")))
+            if src:
+                st.caption("🔁 Yahoo Finance 缺漏、已改用官方資料補齊：" + "；".join(src.values()))
+            if off.get("月營收年增率%") is not None:
+                st.caption(f"📈 官方月營收（{off.get('營收資料年月')}）：單月年增 {off['月營收年增率%']:+.2f}%、"
+                           f"累計年增 {fmt_num(off.get('累計營收年增率%'))}%")
 
             pe, growth = fund.get("trailingPE"), fund.get("revenueGrowth")
             if isinstance(pe, (int, float)) and isinstance(growth, (int, float)) and growth > 0:
@@ -1598,7 +1732,9 @@ def page_stock() -> None:
                     f"系統趨勢評分 {score}/100（{label}）",
                 ]
                 fundamental_lines = [
-                    f"產業：{fund.get('sector') or '無資料'}／{fund.get('industry') or '無資料'}",
+                    f"官方產業別：{(fund.get('official') or {}).get('產業別') or '無資料'}；"
+                    f"主要經營業務：{((fund.get('official') or {}).get('主要經營業務') or '無資料')[:200]}；"
+                    f"Yahoo 產業：{fund.get('sector') or '無資料'}／{fund.get('industry') or '無資料'}",
                     f"本益比 TTM {fmt_num(fund.get('trailingPE'))}、預估 {fmt_num(fund.get('forwardPE'))}",
                     f"營收成長 {fmt_pct(fund.get('revenueGrowth'))}、毛利率 {fmt_pct(fund.get('grossMargins'))}、"
                     f"ROE {fmt_pct(fund.get('returnOnEquity'))}",
