@@ -2288,8 +2288,14 @@ USER_MANUAL: list[tuple[str, str]] = [
   - **③ RSI 超跌低接＋反彈止盈**：RSI(14) < 30 且最低價觸及布林下軌（MA20 − 2σ）買進；收盤觸及布林上軌或盤中 +12% 止盈；−8% 硬停損。
   - **④ 帶量突破 20 日新高**：收盤創近 20 日收盤新高且成交量 > 前 5 日均量 1.5 倍買進；+15% 止盈、−5% 停損，或收盤跌破 MA10 出場。
   - **⑤ 買進持有（基準）**：第一天開盤全額買進持有到最後一天。
-- **🏆 策略績效自動 PK 排行榜**：依總報酬率排序，列出**期末總資金（元）**、**淨損益（元）**、總報酬率、交易次數、勝率、最大回撤 MDD、
-  **平均賺賠比**（平均獲利交易報酬率 ÷ |平均虧損交易報酬率|）。
+- **結果區由上到下**：🥇 冠軍最終成果摘要卡 → 📊 4 大實證依據卡 → 💰 多策略總資金曲線圖 → 🏆 PK 排行榜 → 🔍 單一策略明細。
+- **🥇 冠軍最終成果摘要卡**：「初始本金 ➔ 最終總資金（淨賺／淨賠金額與報酬率）」，並與買進持有的最終金額比較多賺多少元；
+  冠軍若落後買進持有（以風控勝出）則改寫少賺多少元與 MDD 少幾個百分點；冠軍就是買進持有時，列出表現最好的主動策略金額。
+- **💰 模擬總資金（元）每日變化曲線圖**：5 套策略的每日總資金畫在同一張圖，Y 軸直接顯示台幣金額；冠軍粗線、
+  買進持有為灰色虛線基準、灰色點線為初始本金，滑鼠移上去可同時看到同一天各策略的金額。
+- **🏆 策略績效自動 PK 排行榜**：依最終總資金排序，列出**初始本金（元）**、**最終總資金（元）**、**淨損益金額（元）**
+  （與總報酬率一起賺紅賠綠）、總報酬率、交易次數、勝率、最大回撤 MDD、
+  **平均賺賠比**（平均獲利交易報酬率 ÷ |平均虧損交易報酬率|），無法計算的欄位顯示「—」。
 - **冠軍選擇規則**：在最大回撤**不比買進持有更深**（容許 2 個百分點）的策略中取總報酬率最高；都不符合時改取「總報酬率 ÷ |MDD|」最高者。
   買進持有也可能是冠軍，此時會另外列出報酬回撤比最佳的主動策略供參考。
 - **📊 為什麼推薦這套冠軍策略？**（全部由回測數字自動產生，不經 AI）：
@@ -2996,33 +3002,82 @@ def render_trade_log(r: dict) -> None:
 
 
 def render_pk_board(results: dict[str, dict], champ: str, mode: str) -> None:
-    """🏆 策略績效自動 PK 排行榜（依總報酬率排序）。"""
+    """🏆 策略績效自動 PK 排行榜（依最終總資金排序；淨損益賺紅賠綠）。"""
     st.markdown("#### 🏆 策略績效自動 PK 排行榜")
     rows = []
-    for k, r in sorted(results.items(), key=lambda kv: kv[1]["total_return"], reverse=True):
+    for k, r in sorted(results.items(), key=lambda kv: kv[1]["equity"].iloc[-1], reverse=True):
+        fin = r["equity"].iloc[-1]
         rows.append({
-            "名次": "🏆" if k == champ else "",
+            "名次": "🥇" if k == champ else "",
             "策略名稱": k + (f"｜{mode.split('（')[0]}" if k == bt.S1 else ""),
-            "期末總資金(元)": round(r["equity"].iloc[-1]),
-            "淨損益(元)": round(r["equity"].iloc[-1] - r["capital"]),
-            "總報酬率(%)": round(r["total_return"], 2),
-            "交易次數": r["n_trades"],
-            "勝率(%)": round(r["win_rate"], 1) if r["win_rate"] is not None else None,
-            "最大回撤MDD(%)": round(r["mdd"], 2),
-            "平均賺賠比": round(r["payoff"], 2) if r["payoff"] is not None else None,
+            "初始本金(元)": r["capital"], "最終總資金(元)": fin, "淨損益金額(元)": fin - r["capital"],
+            "總報酬率(%)": r["total_return"], "交易次數": r["n_trades"], "勝率(%)": r["win_rate"],
+            "最大回撤MDD(%)": r["mdd"], "平均賺賠比": r["payoff"],
             "期末持有": "是" if r["open_position"] else "",
         })
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
-        "期末總資金(元)": st.column_config.NumberColumn(format="localized", help="現金＋持股以最後收盤價扣除賣出成本後的價值"),
-        "淨損益(元)": st.column_config.NumberColumn(format="%+d"),
-        "總報酬率(%)": st.column_config.NumberColumn(format="%+.2f%%"),
-        "勝率(%)": st.column_config.NumberColumn(format="%.1f%%"),
-        "最大回撤MDD(%)": st.column_config.NumberColumn(format="%.2f%%"),
-        "平均賺賠比": st.column_config.NumberColumn(format="%.2f",
-                                                help="平均獲利交易報酬率 ÷ |平均虧損交易報酬率|；沒有虧損或沒有獲利交易時顯示空白"),
-    })
-    st.caption("交易次數、勝率與賺賠比只計算「買進到全數出清」的完整交易；買進持有期末仍持有，不計入。"
-               "空白代表沒有足夠的完整交易可計算。")
+    df = pd.DataFrame(rows)
+    sty = (df.style
+           .format({"初始本金(元)": "{:,.0f} 元", "最終總資金(元)": "{:,.0f} 元", "淨損益金額(元)": "{:+,.0f} 元",
+                    "總報酬率(%)": "{:+.2f}%", "勝率(%)": "{:.1f}%", "最大回撤MDD(%)": "{:.2f}%", "平均賺賠比": "{:.2f}"},
+                   na_rep="—")
+           .map(lambda v: f"color:{pnl_color(v)};font-weight:600" if isinstance(v, (int, float)) and pd.notna(v) else "",
+                subset=["淨損益金額(元)", "總報酬率(%)"]))
+    st.dataframe(sty, hide_index=True, width="stretch")
+    st.caption("最終總資金＝現金＋持股以最後收盤價扣除賣出成本後的價值。交易次數、勝率與平均賺賠比"
+               "（平均獲利交易報酬率 ÷ |平均虧損交易報酬率|）只計算「買進到全數出清」的完整交易；"
+               "買進持有期末仍持有，不計入，顯示「—」。")
+
+
+def champion_summary_text(results: dict[str, dict], champ: str) -> str:
+    """🥇 冠軍最終成果摘要（Markdown＋HTML 上色）。"""
+    c, bh = results[champ], results[bt.S5]
+    cap, fin, bh_fin = c["capital"], c["equity"].iloc[-1], bh["equity"].iloc[-1]
+    gain = fin - cap
+    head = (f"初始本金 **{cap:,.0f} 元** ➔ 最終總資金 **{fin:,.0f} 元**"
+            f"（淨{'賺' if gain >= 0 else '賠'} <b style='color:{pnl_color(gain)}'>{gain:+,.0f} 元 / "
+            f"{c['total_return']:+.2f}%</b>）")
+    if champ == bt.S5:
+        others = {k: r for k, r in results.items() if k != bt.S5}
+        best = max(others, key=lambda k: others[k]["equity"].iloc[-1])
+        tail = (f"。冠軍就是單純買進持有；表現最好的主動策略《{best}》最終 "
+                f"{others[best]['equity'].iloc[-1]:,.0f} 元，比買進持有少賺 "
+                f"{bh_fin - others[best]['equity'].iloc[-1]:,.0f} 元。")
+    elif fin >= bh_fin:
+        tail = (f"，比單純買進持有（最終 {bh_fin:,.0f} 元）**多賺 "
+                f"<b style='color:{UP_COLOR}'>+{fin - bh_fin:,.0f} 元</b>**！")
+    else:
+        tail = (f"。比單純買進持有（最終 {bh_fin:,.0f} 元）少賺 {bh_fin - fin:,.0f} 元，"
+                f"但最大回撤 {c['mdd']:.2f}% 比買進持有的 {bh['mdd']:.2f}% 淺 "
+                f"{c['mdd'] - bh['mdd']:.2f} 個百分點（以風控取勝）。")
+    return head + tail
+
+
+def render_champion_summary(results: dict[str, dict], champ: str) -> None:
+    with st.container(border=True):
+        st.markdown(f"### 🥇 冠軍策略：《{champ}》")
+        st.markdown(champion_summary_text(results, champ), unsafe_allow_html=True)
+
+
+def render_equity_race(results: dict[str, dict], champ: str) -> None:
+    """📈 模擬總資金（元）每日變化曲線：5 套策略同圖，冠軍加粗、買進持有虛線基準。"""
+    colors = {bt.S1: "#1565c0", bt.S2: "#6a1b9a", bt.S3: "#00897b", bt.S4: "#ef6c00", bt.S5: "#616161"}
+    fig = go.Figure()
+    for k, r in results.items():
+        eq = r["equity"]
+        is_c, is_bh = k == champ, k == bt.S5
+        fig.add_trace(go.Scatter(
+            x=eq.index, y=eq, name=("🥇 " if is_c else "") + k,
+            line=dict(color=colors[k], width=3.5 if is_c else 2 if is_bh else 1.2, dash="dash" if is_bh else None),
+            opacity=1 if is_c or is_bh else 0.55,
+            hovertemplate="%{x|%Y-%m-%d}　%{y:,.0f} 元<extra>" + k + "</extra>"))
+    cap = results[champ]["capital"]
+    fig.add_hline(y=cap, line=dict(color="#bdbdbd", width=1, dash="dot"),
+                  annotation_text=f"初始本金 {cap:,.0f} 元", annotation_position="bottom left")
+    fig.update_layout(title="💰 模擬總資金（元）每日變化：5 大策略 vs 買進持有基準", height=460,
+                      yaxis=dict(title="總資金（元）", tickformat=",.0f", ticksuffix=" 元"),
+                      hovermode="x unified", margin=dict(l=10, r=10, t=60, b=10),
+                      legend=dict(orientation="h", y=-0.15))
+    st.plotly_chart(fig, width="stretch")
 
 
 def _pct(v: float) -> str:
@@ -3102,7 +3157,7 @@ def render_champion_card(results: dict[str, dict], champ: str, champ_rule: str, 
             "並搭配個股基本面與第一手籌碼判斷。")
 
     with st.container(border=True):
-        st.markdown(f"#### 📊 為什麼推薦這套冠軍策略？（實證依據與股性診斷）\n"
+        st.markdown(f"#### 📊 為什麼推薦這套冠軍策略？（4 大實證數據依據與股性診斷）\n"
                     f"🏆 **冠軍：{champ}**　<span style='opacity:.6;font-size:13px'>選擇規則：{champ_rule}</span>",
                     unsafe_allow_html=True)
         for head, body in (("① 績效與風控數據依據", p1), ("② 該股波動特性（股性）診斷", p2),
@@ -3176,8 +3231,10 @@ def render_backtest(symbol: str, name: str) -> None:
     st.caption("｜".join(notes) + f"｜券商：{rule['label']}")
 
     champ, champ_rule = bt.pick_champion(results)
-    render_pk_board(results, champ, mode)
-    render_champion_card(results, champ, champ_rule, full.loc[r0["equity"].index, "Close"])
+    render_champion_summary(results, champ)       # 🥇 最終成果摘要
+    render_champion_card(results, champ, champ_rule, full.loc[r0["equity"].index, "Close"])  # 📊 4 大實證依據
+    render_equity_race(results, champ)            # 💰 多策略總資金曲線
+    render_pk_board(results, champ, mode)         # 🏆 排行榜
 
     st.divider()
     st.markdown("#### 🔍 查看任意策略的資金曲線與交易明細")
