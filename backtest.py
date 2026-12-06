@@ -3,17 +3,17 @@
 所有模式共用規則：訊號一律以「當日收盤後判斷、隔一個交易日開盤價成交」，避免偷看未來；
 盤中觸及停損價時以 min(開盤價, 停損價) 成交。每日淨值 = 現金 ＋ 持股以收盤價扣除賣出成本後的價值。
 
-三種模擬交易方式（MODES）：
-1. 波段全進全出（原版策略）
+三種模擬交易方式（MODES；以下為策略 ① 多因子評分的版本，策略 ②～④ 的對應版本見 _rule_runner／_rule_scale／_rule_accum）：
+1. 方式 A：波段全進全出（原版預設）
    - 空手且評分 ≥ 買進門檻 → 隔日開盤全額買進；停損價 = 進場訊號日近 20 日最低 × 0.97
    - 評分 ≤ 賣出門檻 → 隔日開盤全數出清；盤中跌破停損價 → 全數出清
-2. 分批加減碼（50% 試單＋50% 加碼／分批止盈）
+2. 方式 B：分批加減碼（50% 試單＋50% 加碼／分批止盈）
    - 空手且評分 ≥ 買進門檻 → 隔日開盤投入 50% 現金試單（停損價同上、記下第一止盈價）
    - 試單後任一天收盤評分仍 ≥ 買進門檻 → 隔日開盤投入剩餘現金加碼（每輪只加碼 1 次，部分止盈後不再加碼）
    - 盤中最高價觸及第一止盈 → 以 max(開盤價, 第一止盈) 賣出 50% 部位
    - 部分止盈前：評分 ≤ 賣出門檻 → 隔日全數出清；部分止盈後：收盤跌破 MA5（移動停利）→ 隔日全數出清
    - 任何時候盤中跌破停損價 → 全數出清
-3. 逢低訊號分批買進（長線累積股數）
+3. 方式 C：逢低訊號分批買進（分 5 等份長線累積）
    - 資金分 5 等份；出現「買進訊號」（評分由 < 門檻轉為 ≥ 門檻）或「回測支撐訊號」
      （收盤在近 20 日最低價 ~ +3% 內且收紅 K，前一日不是支撐訊號）→ 隔日開盤買進 1 份；兩次買進至少間隔 5 個交易日
    - 中途不因評分轉弱賣出；只有收盤價低於平均成本 25% 時觸發「極端停損」隔日全數出清，之後仍可繼續分批買進
@@ -31,9 +31,9 @@ BuyFn = Callable[[float, float], tuple[int, int]]   # (可用現金, 價格) →
 SellFn = Callable[[int, float], int]                # (股數, 價格) → 扣手續費與證交稅後實拿
 TargetFn = Callable[[pd.Timestamp], "float | None"]  # 訊號日 → 第一止盈價
 
-MODE_SWING = "波段全進全出（原版策略）"
-MODE_SCALE = "分批加減碼（50% 試單＋50% 加碼／分批止盈）"
-MODE_ACCUM = "逢低訊號分批買進（長線累積股數）"
+MODE_SWING = "方式 A：波段全進全出（原版預設）"
+MODE_SCALE = "方式 B：分批加減碼（50% 試單＋50% 加碼／分批止盈）"
+MODE_ACCUM = "方式 C：逢低訊號分批買進（分 5 等份長線累積）"
 MODES = [MODE_SWING, MODE_SCALE, MODE_ACCUM]
 
 ACCUM_UNITS = 5            # 長線累積：資金分幾等份
@@ -257,7 +257,7 @@ def _accumulate(book, idx, a, sc, st_px, buy_th, sell_th, target_fn, capital) ->
 
 
 # =====================================================================
-# 🏆 5 大交易策略 PK（② ~ ⑤ 為規則型策略，皆全額進出、計入手續費與證交稅）
+# 🏆 5 大交易策略 PK（②～④ 規則型策略同樣套用所選的模擬交易方式 A／B／C；⑤ 固定買進持有作為基準）
 # =====================================================================
 S1 = "① 多因子波段策略（原版）"
 S2 = "② 月線趨勢＋8% 移動停利"
@@ -268,7 +268,7 @@ STRATEGIES = [S1, S2, S3, S4, S5]
 TREND_FAMILY = {S1, S2, S4}  # 順勢策略；S3 為逆勢低接
 
 STRATEGY_RULES = {
-    S1: "多因子趨勢評分（均線排列＋月線／季線＋RSI＋MACD）≥ 買進門檻買進、≤ 賣出門檻或跌破近 20 日低點 × 0.97 出場（可切換分批模式）。",
+    S1: "多因子趨勢評分（均線排列＋月線／季線＋RSI＋MACD）≥ 買進門檻買進、≤ 賣出門檻或跌破近 20 日低點 × 0.97 出場。",
     S2: "收盤站上 MA20 且 MA20 較前一日上揚 → 隔日開盤買進；收盤自持有期間最高收盤價回落超過 8% 或跌破 MA20 → 隔日開盤出場；"
         "盤中跌破進場價 −7% 硬停損。",
     S3: "RSI(14) < 30 且最低價觸及或跌破布林通道下軌（MA20 − 2σ）→ 隔日開盤買進；收盤觸及布林上軌 → 隔日開盤止盈，"
@@ -288,6 +288,14 @@ STRATEGY_RISKS = {
 }
 
 
+MODE_RISKS = {
+    MODE_SWING: "",
+    MODE_SCALE: "分批加減碼在震盪盤容易出現「試單 → 加碼 → 停損」，加碼後虧損會放大；止盈只先賣一半，之後若急跌，剩下一半仍會回吐獲利。",
+    MODE_ACCUM: "分批累積中途不停利、幾乎不停損（只有收盤低於平均成本 25% 才出場），策略原本的停損／止盈條件在此方式下不會執行；"
+                "遇到長期空頭時 5 份資金會陸續套在場內，最大回撤可能接近買進持有。",
+}
+
+
 def add_rule_indicators(df: pd.DataFrame) -> pd.DataFrame:
     """策略 ②～④ 需要的指標（在含暖機期的完整資料上計算，避免區間開頭為空值）。"""
     d = df.copy()
@@ -304,7 +312,7 @@ def add_rule_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 def _rule_runner(book, d: pd.DataFrame, a: dict, entry, close_exit, stop_pct: float | None,
                  tp_pct: float | None, entry_reason: str) -> np.ndarray:
-    """規則型策略共用流程：收盤判斷 → 隔日開盤成交；盤中先檢查硬停損（保守假設先於止盈發生）再檢查止盈。
+    """方式 A（全進全出）：收盤判斷 → 隔日開盤成交；盤中先檢查硬停損（保守假設先於止盈發生）再檢查止盈。
     entry(i) → bool；close_exit(i, state) → 出場原因或 None（state 含 entry_px 與持有期間最高收盤 peak）。"""
     n, idx = len(d), d.index
     equity = np.zeros(n)
@@ -335,10 +343,91 @@ def _rule_runner(book, d: pd.DataFrame, a: dict, entry, close_exit, stop_pct: fl
     return equity
 
 
+def _rule_scale(book, d: pd.DataFrame, a: dict, entry, close_exit, stop_pct: float | None,
+                tp_pct: float | None, entry_reason: str, target_fn: TargetFn | None) -> np.ndarray:
+    """方式 B（分批加減碼）套用在規則型策略：
+    進場訊號 → 隔日開盤 50% 現金試單；試單後收盤高於試單價（趨勢延續）→ 隔日投入剩餘現金加碼；
+    盤中觸及止盈價（策略有 +X% 止盈用該價，否則用訊號日的系統第一止盈價）→ 先賣出一半；
+    止盈後收盤跌破 MA5（移動停利）、策略本身的收盤出場條件、或盤中跌破試單價的硬停損 → 全數出清。"""
+    n, idx = len(d), d.index
+    equity = np.zeros(n)
+    pending, reason, pending_target = None, "", None
+    state = {"entry_px": 0.0, "peak": 0.0}
+    stage, tp_done, target = 0, False, None
+    for i in range(n):
+        day, o, h, lo, c = idx[i], a["Open"][i], a["High"][i], a["Low"][i], a["Close"][i]
+        if pending == "trial" and book.shares == 0:
+            if book.buy(day, o, book.cash * 0.5, "50% 試單買進", entry_reason):
+                state, stage, tp_done = {"entry_px": o, "peak": o}, 1, False
+                target = o * (1 + tp_pct) if tp_pct is not None else pending_target
+                if target is not None and target <= o:
+                    target = None
+        elif pending == "add" and book.shares > 0:
+            if book.buy(day, o, book.cash, "50% 加碼買進", "試單後收盤高於試單價（趨勢延續）"):
+                stage = 2
+        elif pending == "sell" and book.shares > 0:
+            book.sell(day, o, book.shares, "全數出清", reason)
+        pending = None
+        if book.shares > 0:
+            ep = state["entry_px"]
+            if stop_pct is not None and lo <= ep * (1 - stop_pct):
+                book.sell(day, min(o, ep * (1 - stop_pct)), book.shares, "全數出清", f"觸發硬停損（−{stop_pct:.0%}）")
+            elif not tp_done and target is not None and h >= target:
+                qty = book.shares // 2 if book.shares >= 2 else book.shares
+                book.sell(day, max(o, target), qty, "部分止盈賣出（50%）", f"觸及止盈價 {target:,.2f}")
+                tp_done = True
+        if book.shares == 0:
+            stage, tp_done, target = 0, False, None
+        else:
+            state["peak"] = max(state["peak"], c)
+        equity[i] = book.value(c)
+        if i + 1 < n:
+            if book.shares == 0:
+                if entry(i):
+                    pending = "trial"
+                    pending_target = None if tp_pct is not None else (target_fn(idx[i]) if target_fn else None)
+            elif r := close_exit(i, state):
+                pending, reason = "sell", r
+            elif tp_done and c < a["ma5"][i]:
+                pending, reason = "sell", "部分止盈後跌破 MA5 移動停利"
+            elif stage == 1 and not tp_done and c > state["entry_px"]:
+                pending = "add"
+    return equity
+
+
+def _rule_accum(book, d: pd.DataFrame, a: dict, entry, entry_reason: str, capital: float) -> np.ndarray:
+    """方式 C（逢低訊號分批買進）套用在規則型策略：本金分 5 等份，策略的進場訊號「新出現」（前一日沒有訊號）
+    → 隔日開盤買進 1 份，兩次至少間隔 5 個交易日；中途不因策略出場條件賣出，
+    只有收盤低於平均成本 25% 觸發極端停損全數出清；抱到結束日。"""
+    n, idx = len(d), d.index
+    equity = np.zeros(n)
+    unit = capital / ACCUM_UNITS
+    pending, last_buy, n_buys, prev = None, -ACCUM_GAP, 0, False
+    for i in range(n):
+        day, o, c = idx[i], a["Open"][i], a["Close"][i]
+        if pending == "buy":
+            if book.buy(day, o, unit, f"分批買進第 {n_buys + 1} 份（20%）", entry_reason):
+                n_buys, last_buy = n_buys + 1, i
+        elif pending == "exit" and book.shares > 0:
+            book.sell(day, o, book.shares, "全數出清", f"極端停損（收盤低於平均成本 {EXTREME_STOP:.0%}）")
+            n_buys = 0
+        pending = None
+        equity[i] = book.value(c)
+        sig = bool(entry(i))
+        if i + 1 < n:
+            if book.shares > 0 and c <= book.avg_cost() * (1 - EXTREME_STOP):
+                pending = "exit"
+            elif sig and not prev and i - last_buy >= ACCUM_GAP:
+                pending = "buy"
+        prev = sig
+    return equity
+
+
 def run_strategy(name: str, df: pd.DataFrame, scores: pd.Series, stops: pd.Series, capital: float,
                  buy_fn: BuyFn, sell_fn: SellFn, buy_th: int = 55, sell_th: int = 45,
                  mode: str = MODE_SWING, target_fn: TargetFn | None = None) -> dict:
-    """在與策略 ① 相同的交易日區間（scores.index）執行指定策略。df 需先經 add_rule_indicators。"""
+    """在與策略 ① 相同的交易日區間（scores.index）執行指定策略與模擬交易方式。df 需先經 add_rule_indicators。
+    策略 ⑤ 買進持有為比較基準，不套用交易方式（固定第一天全額買進）。"""
     if name == S1:
         return {"name": name, **run_backtest(df, scores, stops, capital, buy_fn, sell_fn, buy_th, sell_th, mode, target_fn)}
     d = df.loc[scores.index]
@@ -347,33 +436,37 @@ def run_strategy(name: str, df: pd.DataFrame, scores: pd.Series, stops: pd.Serie
     ma20_prev = df["MA20"].shift(1).loc[scores.index].astype(float).to_numpy()
     book = _Book(capital, buy_fn, sell_fn)
     c = a["Close"]
+    if name == S5:
+        equity = np.zeros(len(d))
+        book.buy(d.index[0], a["Open"][0], book.cash, "全額買進", "回測第一天買進持有")
+        for i in range(len(d)):
+            equity[i] = book.value(c[i])
+        return {"name": name, "mode": None, **_finish(book, d, a, equity, capital, buy_fn, sell_fn)}
     if name == S2:
-        equity = _rule_runner(
-            book, d, a,
+        rule = dict(
             entry=lambda i: c[i] > col["MA20"][i] and col["MA20"][i] > ma20_prev[i],
             close_exit=lambda i, s: ("收盤跌破 MA20" if c[i] < col["MA20"][i]
                                      else "自波段高點回落超過 8%（移動停利）" if c[i] < s["peak"] * 0.92 else None),
             stop_pct=0.07, tp_pct=None, entry_reason="站上上揚的 MA20")
     elif name == S3:
-        equity = _rule_runner(
-            book, d, a,
+        rule = dict(
             entry=lambda i: col["RSI"][i] < 30 and a["Low"][i] <= col["BB_LO"][i],
             close_exit=lambda i, s: "收盤觸及布林上軌（反彈止盈）" if c[i] >= col["BB_UP"][i] else None,
             stop_pct=0.08, tp_pct=0.12, entry_reason="RSI < 30 且觸及布林下軌")
     elif name == S4:
-        equity = _rule_runner(
-            book, d, a,
+        rule = dict(
             entry=lambda i: c[i] >= col["HIGH20C"][i] and col["VOL5"][i] > 0 and col["Volume"][i] > col["VOL5"][i] * 1.5,
             close_exit=lambda i, s: "收盤跌破 MA10" if c[i] < col["MA10"][i] else None,
             stop_pct=0.05, tp_pct=0.15, entry_reason="帶量（> 5 日均量 1.5 倍）創 20 日新高")
-    elif name == S5:
-        equity = np.zeros(len(d))
-        book.buy(d.index[0], a["Open"][0], book.cash, "全額買進", "回測第一天買進持有")
-        for i in range(len(d)):
-            equity[i] = book.value(c[i])
     else:
         raise ValueError(name)
-    return {"name": name, "mode": MODE_SWING, **_finish(book, d, a, equity, capital, buy_fn, sell_fn)}
+    if mode == MODE_SCALE:
+        equity = _rule_scale(book, d, a, target_fn=target_fn, **rule)
+    elif mode == MODE_ACCUM:
+        equity = _rule_accum(book, d, a, rule["entry"], rule["entry_reason"], capital)
+    else:
+        equity = _rule_runner(book, d, a, **rule)
+    return {"name": name, "mode": mode, **_finish(book, d, a, equity, capital, buy_fn, sell_fn)}
 
 
 def worst_drawdown(eq: pd.Series) -> tuple[pd.Timestamp, pd.Timestamp, float]:
