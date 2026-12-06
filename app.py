@@ -5,7 +5,7 @@ import math
 import os
 import re
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 
 import feedparser
@@ -2198,7 +2198,7 @@ USER_MANUAL: list[tuple[str, str]] = [
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
-   - ⏳ **歷史策略回測驗證**：用本系統評分規則回測過去 2 年，對比買進持有（詳見第 5️⃣ 節）
+   - ⏳ **歷史策略回測驗證**：用本系統評分規則回測自訂起訖日期（預設近 2 年、最早 5 年前），對比買進持有（詳見第 5️⃣ 節）
 
 **🟢 盤中 30 秒自動更新**：首頁與個股工作區頂部有「🟢 開啟盤中 30 秒自動更新」開關。開啟後每 30 秒只局部刷新
 即時報價、籌碼雷達與持倉損益（證交所 MIS 即時成交價），其他區塊與 AI 報告不會重新載入或閃爍；
@@ -2273,17 +2273,21 @@ USER_MANUAL: list[tuple[str, str]] = [
 - ⚠️ 模擬以歷史波動外推，無法預測黑天鵝事件，請當作機率參考而非預言。
 
 **⏳ 歷史策略回測驗證**（個股工作區第 5 個分頁）
-- 抓過去 2 年日線，逐日計算本系統趨勢評分（均線排列、月線／季線、RSI、MACD），**只用當天以前的資料**：
+- 分頁最上方兩個日期框：**開始演練日期**（預設 2 年前的今天，最早可選 5 年前）與**結束演練日期**（預設今天）。
+- **自動暖機**：系統會從開始日再往前多抓約 120 天（≥ 60 個交易日，含春節等長假也足夠）計算 MA20／MA60、RSI、MACD，
+  開始日當天就有準確指標，並且**從開始日當天起算第一筆模擬交易**；暖機期只算指標、不交易。
+  若股票上市未滿 60 個交易日、開始日還算不出季線，會自動延後到第一個有季線的交易日並提示。
+- 逐日計算本系統趨勢評分（均線排列、月線／季線、RSI、MACD），**只用當天以前的資料**：
   - 空手且評分 **≥ 買進門檻（預設 55）** → **隔日開盤**以全部本金買進（整股＋零股）
   - 持有中評分 **≤ 賣出門檻（預設 45）** → 隔日開盤賣出；盤中跌破**停損價**（進場訊號日近 20 日最低 × 0.97）→ 停損出場
 - 買賣都計入所選券商手續費（扣除退傭）與賣出證交稅（股票 0.3%／ETF 0.1%）；本金與門檻可自行調整。
 - 卡片：**本系統策略總報酬率 vs 單純買進持有報酬率**、交易總次數、勝率（扣費後獲利的交易比例）、最大回撤 MDD。
-- 分頁最上方的 **📅 本次回測演練區間**：顯示實際演練的起訖日期與交易日數（已扣除前約 60 個交易日的均線暖機期）。
+- 日期框下方的 **📅 實際回測演練區間**：顯示實際演練的起訖日期與交易日數（不含暖機期）。
 - 圖表：上方收盤價與 🔺買進／🔻賣出點，下方策略與買進持有的資金成長曲線。
 - 圖表下方 **📜 歷史模擬交易明細表**（點開展開）：每筆交易的買進日期／價格、賣出日期／價格、持有天數（日曆天）、
   單筆淨報酬率（已扣手續費與證交稅）、淨損益與出場原因（觸發停損／評分轉弱賣出）；
   期末尚未賣出的部位顯示「持有中（以最新收盤價估算）」，不計入交易次數與勝率。本策略沒有固定止盈價，獲利在評分轉弱時賣出實現。
-- ⚠️ 前約 60 個交易日用於計算季線；未計滑價、漲跌停無法成交與除權息（使用未還原股價），過去績效不代表未來。
+- ⚠️ 未計滑價、漲跌停無法成交與除權息（使用未還原股價），過去績效不代表未來。
 """),
     ("6️⃣ 供應鏈全景與新訂單情報", """
 **怎麼用**
@@ -2854,21 +2858,39 @@ def stock_live_block(symbol: str) -> None:
 BT_BUY_TH, BT_SELL_TH = 55, 45  # 預設門檻：與燈號「≥55 偏多、≤45 偏空」一致
 
 
+BT_WARMUP_DAYS = 120  # 開始日前多抓的日曆天：確保 ≥ 60 個交易日暖機（含春節等長假），MA60／RSI／MACD 首日即有值
+BT_MAX_YEARS = 5      # 開始日最早可選 5 年前
+
+
 @st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
-def backtest_signals(symbol: str, last_date: str) -> tuple[pd.Series, pd.Series]:
-    """逐日計算趨勢評分（只用當日以前的資料）與停損價（近 20 日最低 × 0.97）。last_date 只用於快取鍵。"""
-    full = _load_full_history(symbol)
-    valid = full.dropna(subset=["MA60", "RSI", "DIF", "DEA", "HIST"])
-    if valid.empty:
-        return pd.Series(dtype=float), pd.Series(dtype=float)
-    start = full.index.get_loc(valid.index[0])
-    scores, stops = [], []
-    for i in range(start, len(full)):
+def load_backtest_range(symbol: str, start: date, end: date) -> pd.DataFrame:
+    """回測用日 K：從「開始日 − 暖機緩衝」抓到結束日，算好全部指標（含暖機期，交易時再切掉）。"""
+    df = yf.Ticker(symbol).history(start=start - timedelta(days=BT_WARMUP_DAYS), end=end + timedelta(days=1),
+                                   auto_adjust=False)
+    if df.empty:
+        return df
+    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    df.index = df.index.tz_localize(None)
+    return add_indicators(df)
+
+
+@st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
+def backtest_signals(symbol: str, start: date, end: date) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+    """回傳 (含暖機期的日 K, 演練區間每日趨勢評分, 每日停損價)。
+    評分只用當日以前的資料（含暖機期）；停損價 = 近 20 日最低 × 0.97。指標尚未算出的日子（上市未滿 60 日）略過。"""
+    full = load_backtest_range(symbol, start, end)
+    if full.empty:
+        return full, pd.Series(dtype=float), pd.Series(dtype=float)
+    days = full.index.normalize()
+    in_range = (days >= pd.Timestamp(start)) & (days <= pd.Timestamp(end))
+    valid = full[["MA60", "RSI", "DIF", "DEA", "HIST"]].notna().all(axis=1)
+    scores, stops, idx = [], [], []
+    for i in [i for i, ok in enumerate(in_range & valid) if ok]:
         w = full.iloc[: i + 1]
         scores.append(score_signals(w)[0])
         stops.append(float(w["Low"].iloc[-20:].min()) * 0.97)
-    idx = full.index[start:]
-    return pd.Series(scores, index=idx), pd.Series(stops, index=idx)
+        idx.append(full.index[i])
+    return full, pd.Series(scores, index=idx, dtype=float), pd.Series(stops, index=idx, dtype=float)
 
 
 def net_fee(amount: float, odd: bool, rule: dict) -> int:
@@ -2922,8 +2944,16 @@ def render_trade_log(r: dict) -> None:
 
 def render_backtest(symbol: str, name: str) -> None:
     st.subheader("⏳ 歷史策略回測驗證")
-    period_box = st.empty()  # 📅 回測演練區間（算完後填入，顯示在分頁最上方）
-    st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測過去 2 年日線：評分 ≥ 買進門檻 → 隔日開盤全額買進；"
+    today = pd.Timestamp.now(tz=TZ).date()
+    earliest = (pd.Timestamp(today) - pd.DateOffset(years=BT_MAX_YEARS)).date()
+    d1, d2 = st.columns(2)
+    start = d1.date_input("開始演練日期", value=(pd.Timestamp(today) - pd.DateOffset(years=2)).date(),
+                          min_value=earliest, max_value=today, key="bt_start",
+                          help=f"最早可選 {BT_MAX_YEARS} 年前。系統會自動往前多抓約 {BT_WARMUP_DAYS} 天（≥ 60 個交易日）"
+                               "計算均線暖機，讓開始日當天就有準確的 MA20／MA60／RSI／MACD。")
+    end = d2.date_input("結束演練日期", value=today, min_value=earliest, max_value=today, key="bt_end")
+    period_box = st.empty()  # 📅 實際回測演練區間（算完後填入）
+    st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測所選期間的日線：評分 ≥ 買進門檻 → 隔日開盤全額買進；"
                "評分 ≤ 賣出門檻 → 隔日開盤賣出；盤中跌破停損價（進場訊號日近 20 日最低 × 0.97）→ 停損出場。"
                "買賣皆計入所選券商手續費（含退傭）、賣出證交稅（股票 0.3%／ETF 0.1%）。")
     c1, c2, c3 = st.columns(3)
@@ -2932,11 +2962,17 @@ def render_backtest(symbol: str, name: str) -> None:
     buy_th = c2.slider("買進門檻（評分 ≥）", 50, 85, BT_BUY_TH, key="bt_buy")
     sell_th = c3.slider("賣出門檻（評分 ≤）", 15, 50, BT_SELL_TH, key="bt_sell")
 
-    full = _load_full_history(symbol)
-    with st.spinner("逐日計算歷史評分並模擬交易…"):
-        scores, stops = backtest_signals(symbol, str(full.index[-1].date()))
-    if len(scores) < 30:
-        st.warning("歷史資料不足（需至少約 90 個交易日），無法回測。")
+    if start >= end:
+        st.warning("開始演練日期必須早於結束演練日期。")
+        return
+    with st.spinner("下載歷史股價（含暖機期）並逐日計算評分…"):
+        try:
+            full, scores, stops = backtest_signals(symbol, start, end)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"歷史股價下載失敗：{e}")
+            return
+    if len(scores) < 20:
+        st.warning("所選區間可回測的交易日不足 20 天（區間太短，或股票上市未滿 60 個交易日無法計算季線），請拉長區間。")
         return
     rule = fee_rule()
     tax = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
@@ -2953,9 +2989,12 @@ def render_backtest(symbol: str, name: str) -> None:
         st.warning("模擬本金不足以買進 1 股，請提高本金。")
         return
 
-    period_box.info(f"📅 **本次回測演練區間：{r['start']:%Y-%m-%d} 至 {r['end']:%Y-%m-%d}**"
-                    f"（共計 {len(r['equity'])} 個交易日，已扣除均線暖機期）")
-    st.caption(f"資料抓取近 2 年日線，最前面約 60 個交易日只用於計算季線（MA60）等指標、不進行交易｜券商：{rule['label']}")
+    period_box.info(f"📅 **實際回測演練區間：{r['start']:%Y-%m-%d} 至 {r['end']:%Y-%m-%d}**"
+                    f"（共計 {len(r['equity'])} 個交易日）")
+    notes = [f"開始日前另抓 {(r['start'] - full.index[0]).days} 天（{full.index.get_loc(r['start'])} 個交易日）只用於均線暖機、不交易"]
+    if r["start"].date() > start + timedelta(days=7):
+        notes.append(f"⚠️ 所選開始日 {start} 尚無足夠歷史計算季線（上市未滿 60 個交易日），實際從 {r['start']:%Y-%m-%d} 起算")
+    st.caption("｜".join(notes) + f"｜券商：{rule['label']}")
     diff = r["total_return"] - r["bh_return"]
     k1, k2, k3, k4, k5 = st.columns(5, border=True)
     k1.metric("本系統策略總報酬率", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有",
