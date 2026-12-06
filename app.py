@@ -2046,13 +2046,14 @@ init_watchlist()
 USER_MANUAL: list[tuple[str, str]] = [
     ("1️⃣ 快速上手 4 步驟", """
 **🏠 首頁：個人投資戰情室**（打開網站預設進入，左側選單第 1 項）
-- ⚡ **第一手異動與籌碼雷達**（最上方）：持股（沒有持股時改看自選股）的三大法人買賣超、量比與官方重訊則數，
+- ⚡ **第一手異動與籌碼雷達**（最上方）：持股（沒有持股時改看自選股）的證交所 MIS 即時價、今日累積張數、量比、三大法人買賣超與官方重訊則數，
   以及持股與自選股的內部人申報賣股預警（判讀方式見第 7️⃣ 節）。
 - 💼 **帳面資產總覽**：總投入成本、目前總市值、預估淨損益（依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、可用現金餘額。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
-- 📢 **持股近期重大資訊**：每檔最新 3 則（上市／上櫃當日官方重大訊息優先，標示「🏛️ 官方源頭公告」，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
+- 📢 **持股近期重大資訊**：每檔最新 3 則（上市／上櫃當日官方重大訊息優先，標示「🏛️ 官方源頭公告」；
+  當日沒有官方重訊時，先補近 7 天營收／法說會／除息／董事會相關公告新聞，標示「📰 近期重要公告彙整」，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
 
 1. **找標的**：左側「🧭 功能導航選單」選 **🔍 全市場 Top 10 潛力股雷達**（全市場海選技術面最強的 10 檔），
    或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股與配置**，取得 3 套 AI 購買組合。
@@ -2149,15 +2150,18 @@ USER_MANUAL: list[tuple[str, str]] = [
 | 情報 | 來源 | 更新頻率 | 怎麼看 |
 |---|---|---|---|
 | 🏛️ **官方源頭公告** | 證交所 `t187ap04_L`／櫃買 `mopsfin_t187ap04_O` 當日重大訊息 | 每 5 分鐘 | 記者寫新聞前的最源頭公告；與新聞說法不同時以官方為準 |
+| 📰 **近期重要公告彙整** | Google News 近 7 天含「營收、法說會、除息、董事會、公開資訊觀測站」的新聞 | 約 15 分鐘 | 週末假日或當日該股沒有官方重訊時自動補上，標示「（近期重要公告彙整）」；屬媒體轉述，非官方原文 |
 | 💰 **三大法人買賣超** | 證交所 T86 日報（上市）／櫃買三大法人 OpenAPI（上櫃） | 盤後約 16:00 公布 | 外資、投信**最新一日**與**近 5 個交易日累計**張數；紅色＝買超、綠色＝賣超（上櫃僅最新一日） |
-| 🔥 **盤中爆量異動** | Yahoo 日成交量（約延遲 15–20 分鐘） | 約 10 分鐘 | 量比＝今日成交量 ÷ 前 5 日均量；**量比 > 1.8 且上漲** → 「🔥 主力異常爆量進場（領先新聞訊號）」 |
+| 🔥 **盤中爆量異動** | 證交所 MIS 即時報價（`mis.twse.com.tw`）：成交價 `z`、當日累積成交張數 `v`、昨收 `y` | 15 秒快取 | 量比＝今日累積成交張數 ÷ 前 5 個交易日均量（Yahoo 日 K）；**量比 > 1.8 且現價高於昨收** → 「🔥 主力異常爆量進場（領先新聞訊號）」 |
 | ⚠️ **內部人申報賣股預警** | 證交所 `t187ap12_L`／櫃買 `mopsfin_t187ap12_O` 內部人持股轉讓事前申報 | 每 30 分鐘 | 持股或自選股的董監、大股東申報轉讓時亮紅色警示，顯示申報人、轉讓張數、方式與有效期間 |
 
 **判讀重點**
 - 📈 **法人連續買超＋爆量上漲，但新聞還沒報導** → 可能是領先訊號，留意是否有後續重訊。
 - 📉 **新聞寫利多，但法人大賣** → 小心「利多出貨」。
 - ⚠️ **內部人申報轉讓** → 未來一段期間可能有籌碼賣壓（贈與、信託等方式不一定在市場賣出，請看轉讓方式）。
-- 盤中量比只算到目前為止的成交量，開盤初期量比偏低屬正常。
+- 盤中量比只算到目前為止的累積成交量，開盤初期量比偏低屬正常。
+- 即時報價快取 15 秒，頁面不會自動跳動；按個股雷達的 **🔄 更新即時報價** 或任何操作即重新讀取。
+  MIS 暫時無法連線時，量比自動改用 Yahoo 成交量（約延遲 15–20 分鐘）並在雷達下方提示。
 
 **🤖 AI 分析權重**：所有 Gemini 分析（買賣點、產業願景、劇本推演、資金配置）都會優先採信官方重訊、三大法人、
 量能異動與內部人申報，權重高於媒體二手新聞；發現「法人大買但新聞未報導」「新聞利多但法人大賣」或內部人申報賣股時，
@@ -2380,8 +2384,44 @@ def insti_summary(symbol: str) -> dict | None:
     return fh.summarize_insti(load_t86_recent(), code)
 
 
-def firsthand_data(symbol: str) -> dict:
+@st.cache_data(ttl=15, max_entries=20, show_spinner=False)
+def load_mis(symbols: tuple[str, ...]) -> dict[str, dict]:
+    """證交所 MIS 即時報價（零延遲成交價與當日累積成交張數 v），15 秒快取。"""
+    return fh.fetch_mis(symbols)
+
+
+def mis_quotes(symbols) -> dict[str, dict]:
+    try:
+        return load_mis(tuple(dict.fromkeys(symbols)))
+    except Exception:  # noqa: BLE001  MIS 失敗時退回 Yahoo 成交量
+        return {}
+
+
+def recent_filings(symbol: str, name: str, limit: int = 5, days: int = 7) -> list[dict]:
+    """當日官方重訊為空時的備援：近 7 天含「營收、法說會、除息、董事會、公開資訊觀測站」的最新公告新聞。"""
     code = symbol.split(".")[0]
+    q = f'"{name}"' if name != symbol and not name.isascii() else code
+    cutoff = datetime.now(timezone.utc) - pd.Timedelta(days=days)
+    items = [n for n in fetch_google_news(f"{q} {fh.FILING_TERMS} when:{days}d", limit=20)
+             if n["title"] and not (n["published"] and n["published"] < cutoff)]
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    items.sort(key=lambda x: x["published"] or oldest, reverse=True)
+    out, seen = [], set()
+    for n in items:
+        key = re.sub(r"\W", "", n["title"])[:30]
+        if key not in seen:
+            seen.add(key)
+            out.append({**n, "filing": True})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def firsthand_data(symbol: str, rt_map: dict[str, dict] | None = None) -> dict:
+    """rt_map：已批次抓好的 MIS 即時報價；None 時自行抓這一檔。"""
+    code = symbol.split(".")[0]
+    if rt_map is None:
+        rt_map = mis_quotes([symbol])
     try:
         material, m_err = load_material()
     except Exception:  # noqa: BLE001
@@ -2392,29 +2432,33 @@ def firsthand_data(symbol: str) -> dict:
         insider, i_err = {}, ["內部人申報轉讓"]
     try:
         full = _load_full_history(symbol)
-        vol = fh.volume_signal(full) if not full.empty else None
+        vol = fh.volume_signal(full, rt_map.get(symbol)) if not full.empty else None
     except Exception:  # noqa: BLE001
         vol = None
-    return {"material": material.get(code, []), "insider": insider.get(code, []),
+    mat = material.get(code, [])
+    filings = [] if mat else recent_filings(symbol, load_name(symbol))  # 當日無官方重訊 → 近 7 天公告新聞補齊
+    return {"material": mat, "filings": filings, "insider": insider.get(code, []),
             "insti": insti_summary(symbol), "vol": vol, "errors": m_err + i_err}
 
 
 def firsthand_block(symbol: str, name: str, fd: dict | None = None) -> str:
     fd = fd or firsthand_data(symbol)
-    return fh.firsthand_lines(name, symbol, fd["material"], fd["insti"], fd["insider"], fd["vol"])
+    return fh.firsthand_lines(name, symbol, fd["material"], fd["insti"], fd["insider"], fd["vol"], fd["filings"])
 
 
-def firsthand_brief(symbol: str) -> str:
+def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
     """一行版第一手情報（給資金配置 AI）。"""
-    fd = firsthand_data(symbol)
+    fd = firsthand_data(symbol, rt_map)
     ins, vol, parts = fd["insti"], fd["vol"], []
     if ins:
         parts.append(f"三大法人（{ins['date']}，張）外資 {ins['foreign_1d']:+,}、投信 {ins['trust_1d']:+,}；"
                      f"近 {ins['days']} 日外資 {ins['foreign_nd']:+,}、投信 {ins['trust_nd']:+,}")
     if vol:
-        parts.append(f"量比 {vol['ratio']:.2f} 倍、漲跌 {vol['pct']:+.2f}%" + ("（🔥 主力異常爆量進場）" if vol["hot"] else ""))
+        parts.append(f"量比 {vol['ratio']:.2f} 倍（{vol['source']}）、漲跌 {vol['pct']:+.2f}%" + ("（🔥 主力異常爆量進場）" if vol["hot"] else ""))
     if fd["material"]:
         parts.append("官方重訊：" + "；".join(m["title"][:60] for m in fd["material"][:2]))
+    elif fd["filings"]:
+        parts.append(f"近期重要公告新聞{fh.FILING_LABEL}：" + "；".join(m["title"][:60] for m in fd["filings"][:2]))
     if fd["insider"]:
         parts.append("⚠️ 內部人申報賣股：" + "；".join(fh.insider_text(i) for i in fd["insider"][:2]))
     return f"- {load_name(symbol)}（{symbol}）：" + ("｜".join(parts) or "查無第一手資料")
@@ -2426,7 +2470,7 @@ def render_firsthand_radar(fd: dict) -> None:
         st.markdown("#### ⚡ 第一手異動與籌碼雷達")
         for it in fd["insider"]:
             st.error(f"⚠️ **內部人申報賣股預警**：{md_escape(fh.insider_text(it))}")
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         ins, vol = fd["insti"], fd["vol"]
         if ins:
             nd = f"張（近 {ins['days']} 日累計）"  # delta 以正負號開頭，紅綠顏色才正確
@@ -2438,10 +2482,14 @@ def render_firsthand_radar(fd: dict) -> None:
             c1.metric("外資買賣超", "—", help="查無三大法人資料（ETF 或資料尚未公布）")
             c2.metric("投信買賣超", "—")
         if vol:
-            c3.metric(f"量比（{'盤中' if vol['is_today'] else vol['date']}÷近 5 日均量）", f"{vol['ratio']:.2f} 倍",
-                      f"{vol['pct']:+.2f}%｜{vol['lots']:,} 張", delta_color="inverse")
+            c3.metric("量比（今日累積÷近 5 日均量）", f"{vol['ratio']:.2f} 倍",
+                      f"今日 {vol['lots']:,} 張／均量 {vol['avg5_lots']:,} 張", delta_color="off",
+                      help=f"來源：{vol['source']}")
+            c4.metric(f"成交價（{vol['date']} {vol['time']}）".replace(" ）", "）"), f"{vol['price']:,.2f}",
+                      f"{vol['pct']:+.2f}%", delta_color="inverse", help=f"來源：{vol['source']}")
         else:
             c3.metric("量比", "—")
+            c4.metric("成交價", "—")
         if vol and vol["hot"]:
             st.markdown(":red-badge[🔥 主力異常爆量進場（領先新聞訊號）]")
         if fd["material"]:
@@ -2449,10 +2497,19 @@ def render_firsthand_radar(fd: dict) -> None:
                 st.markdown(f":blue-badge[🏛️ 官方源頭公告] {md_escape(m['title'])} "
                             f"<span style='opacity:.6;font-size:13px'>{fmt_time(m['published'])}</span>",
                             unsafe_allow_html=True)
+        elif fd["filings"]:
+            st.caption(f"🏛️ 今日無本公司官方重大訊息，改列近 7 天重要公告新聞{fh.FILING_LABEL}：")
+            for m in fd["filings"][:5]:
+                st.markdown(f":gray-badge[📰 近期重要公告彙整] [{md_escape(m['title'])}]({m['link']}) "
+                            f"<span style='opacity:.6;font-size:13px'>{fmt_date(m['published'])}｜"
+                            f"{md_escape(m['source'])}</span>", unsafe_allow_html=True)
         else:
-            st.caption("🏛️ 今日無本公司官方重大訊息。")
+            st.caption("🏛️ 今日無本公司官方重大訊息，近 7 天也沒有營收、法說會、除息、董事會相關公告新聞。")
+        if vol and vol["source"].startswith("Yahoo"):
+            st.caption("⚠️ 證交所 MIS 即時報價暫時無法讀取，量比改用 Yahoo 成交量（約延遲 15–20 分鐘）。")
+        st.button("🔄 更新即時報價", key="refresh_mis", help="即時報價快取 15 秒；按下即重新讀取證交所 MIS。")
         st.caption("資料來源：公開資訊觀測站／證交所／櫃買中心當日重訊（5 分鐘更新）、證交所 T86 與櫃買三大法人日報"
-                   "（盤後公布，上櫃僅最新一日）、內部人持股轉讓事前申報、Yahoo 日成交量（約延遲 15–20 分鐘）。"
+                   "（盤後公布，上櫃僅最新一日）、內部人持股轉讓事前申報、證交所 MIS 即時成交價與累積張數（15 秒快取）。"
                    "買賣超紅色為買超、綠色為賣超。"
                    + (f" ⚠️ {'、'.join(fd['errors'])}暫時無法讀取。" if fd["errors"] else ""))
 
@@ -2468,9 +2525,9 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
         for sym in dict.fromkeys(targets + watch):
             for it in insider.get(sym.split(".")[0], []):
                 st.error(f"⚠️ **內部人申報賣股預警｜{md_escape(load_name(sym))}（{sym}）**：{md_escape(fh.insider_text(it))}")
-        rows = []
+        rows, rt_map = [], mis_quotes(targets)
         for sym in targets:
-            fd = firsthand_data(sym)
+            fd = firsthand_data(sym, rt_map)
             ins, vol = fd["insti"] or {}, fd["vol"]
             signal = []
             if vol and vol["hot"]:
@@ -2481,14 +2538,17 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 "股票": f"{load_name(sym)}({sym.split('.')[0]})",
                 "外資(1日,張)": ins.get("foreign_1d"), "投信(1日,張)": ins.get("trust_1d"),
                 f"外資(近{INSTI_DAYS}日,張)": ins.get("foreign_nd"), f"投信(近{INSTI_DAYS}日,張)": ins.get("trust_nd"),
-                "量比(今日÷5日均)": round(vol["ratio"], 2) if vol else None,
+                "即時價": round(vol["price"], 2) if vol else None,
                 "漲跌%": round(vol["pct"], 2) if vol else None,
+                "今日張數": vol["lots"] if vol else None,
+                "量比(今日÷5日均)": round(vol["ratio"], 2) if vol else None,
                 "🏛️官方重訊": len(fd["material"]),
                 "異動訊號": "、".join(signal) or "—",
             })
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-        st.caption(f"量比 > {fh.HOT_RATIO} 且上漲 → 🔥 主力異常爆量進場（領先新聞訊號）。三大法人為盤後資料，"
+        st.caption(f"即時價與今日張數來自證交所 MIS 零延遲報價（15 秒快取，查無時改用 Yahoo）。"
+                   f"量比 > {fh.HOT_RATIO} 且上漲 → 🔥 主力異常爆量進場（領先新聞訊號）。三大法人為盤後資料，"
                    "上櫃股只有最新一日；官方重訊標題列於下方「📢 持股近期重大資訊」。")
 
 
@@ -2606,7 +2666,7 @@ def dividend_rows(holdings: dict[str, dict]) -> tuple[list[dict], list[str]]:
 
 
 def home_news(symbol: str, name: str, material: dict[str, list[dict]], limit: int = 3) -> list[dict]:
-    """官方重大訊息優先，再補 Google News 近 7 天新聞（不足時放寬到 30 天），去重後取最新 limit 則。"""
+    """官方重大訊息優先；沒有時先補近期重要公告新聞，再補 Google News 近 7 天新聞（不足時放寬到 30 天），去重後取 limit 則。"""
     code = symbol.split(".")[0]
     query = f"{name} {code}" if name != symbol else code
     news = fetch_google_news(f"{query} when:7d", limit=10)
@@ -2614,8 +2674,10 @@ def home_news(symbol: str, name: str, material: dict[str, list[dict]], limit: in
         news += fetch_google_news(f"{query} when:30d", limit=10)
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     news.sort(key=lambda x: x["published"] or oldest, reverse=True)
+    official = material.get(code, [])
+    filings = [] if official else recent_filings(symbol, name)  # 當日無官方重訊 → 近期重要公告彙整
     out, seen = [], set()
-    for n in material.get(code, []) + news:
+    for n in official + filings + news:
         key = re.sub(r"\W", "", n["title"])[:30]
         if n["title"] and key not in seen:
             seen.add(key)
@@ -2690,6 +2752,8 @@ def page_home() -> None:
                 title = f"[{title}]({n['link']})" if n.get("link") else title
                 if n.get("official"):
                     title = f":blue-badge[🏛️ 官方源頭公告] {title}"
+                elif n.get("filing"):
+                    title = f":gray-badge[📰 近期重要公告彙整] {title}"
                 src = "" if n.get("official") else f"｜{md_escape(n['source'])}"
                 st.markdown(f"- {title} <span style='opacity:.6;font-size:13px'>{fmt_date(n['published'])}{src}</span>",
                             unsafe_allow_html=True)
@@ -2838,7 +2902,9 @@ def build_allocation_prompt(lvl: dict, calcs: dict[str, dict], snaps: dict) -> s
     screen = st.session_state.get("screen") or {}
     facts = screen.get("facts") or []
     lines += ["", "【⚡ 第一手籌碼、量能與官方重訊（持股與自選股；判斷續抱／賣出時優先採信）】"]
-    lines += [firsthand_brief(sym) for sym in dict.fromkeys([*calcs, *st.session_state.watchlist])]
+    fh_syms = list(dict.fromkeys([*calcs, *st.session_state.watchlist]))
+    rt_map = mis_quotes(fh_syms)
+    lines += [firsthand_brief(sym, rt_map) for sym in fh_syms]
     lines += ["", "【全市場 Top 10 潛力股名單】"]
     if facts:
         lines.append(f"（{screen.get('strategy', '')} 策略，官方資料日期 {screen.get('date', '')}）")

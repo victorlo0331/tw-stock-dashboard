@@ -20,7 +20,11 @@ TPEX_INSIDER = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap12_O"      # �
 TWSE_T86 = "https://www.twse.com.tw/rwd/zh/fund/T86?date={day}&selectType=ALLBUT0999&response=json"
 TPEX_INSTI = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"  # 上櫃三大法人（最新一日）
 
+MIS_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={ex_ch}&json=1&delay=0"  # 證交所 MIS 即時報價
+
 OFFICIAL_BADGE = "🏛️ 官方源頭公告"
+FILING_LABEL = "（近期重要公告彙整）"
+FILING_TERMS = "(營收 OR 法說會 OR 除息 OR 董事會 OR 公開資訊觀測站)"
 HOT_RATIO = 1.8  # 盤中量能 ÷ 近 5 日均量 超過此倍數且上漲 → 主力異常爆量
 
 
@@ -194,27 +198,69 @@ def insider_text(it: dict) -> str:
 # ---------------------------------------------------------------------
 # ④ 盤中爆量異動偵測
 # ---------------------------------------------------------------------
-def volume_signal(full: pd.DataFrame) -> dict | None:
-    """今日（最新一根日 K）成交量 ÷ 前 5 日平均量；量比 > 1.8 且上漲 → 主力異常爆量進場。"""
+def mis_channel(symbol: str) -> str:
+    code = symbol.split(".")[0]
+    return f"{'otc' if symbol.endswith('.TWO') else 'tse'}_{code}.tw"
+
+
+def fetch_mis(symbols: tuple[str, ...]) -> dict[str, dict]:
+    """證交所 MIS 即時報價（零延遲）：z 成交價、v 當日累積成交張數、y 昨收、d/t 資料日期與時間。
+    z 為「-」（該盤無成交）時改用最佳買價。查無或失敗的股票不會出現在回傳結果中。"""
+    if not symbols:
+        return {}
+    by_ch = {mis_channel(s): s for s in symbols}
+    data = ms._get_json(MIS_URL.format(ex_ch="|".join(by_ch)))
+    out = {}
+    for m in (data or {}).get("msgArray", []) if isinstance(data, dict) else []:
+        sym = by_ch.get(f"{m.get('ex')}_{m.get('c')}.tw")
+        lots, prev = ms.to_float(m.get("v")), ms.to_float(m.get("y"))
+        price = ms.to_float(m.get("z"))
+        if price is None:
+            price = ms.to_float(str(m.get("b") or "").split("_")[0])
+        if not sym or lots is None:
+            continue
+        d = str(m.get("d") or "")
+        out[sym] = {"price": price, "lots": int(lots), "prev": prev,
+                    "date": f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 else None, "time": m.get("t") or ""}
+    return out
+
+
+def volume_signal(full: pd.DataFrame, rt: dict | None = None) -> dict | None:
+    """今日成交量 ÷ 前 5 個交易日平均量；量比 > 1.8 且上漲 → 主力異常爆量進場。
+    有證交所 MIS 即時報價（rt）時用其零延遲累積張數 v 與即時成交價；否則退回 Yahoo 日 K（約延遲 15–20 分鐘）。"""
     if full is None or len(full) < 7:
         return None
+    today = pd.Timestamp.now(tz=TZ).date()
+    if rt and rt.get("date") and rt.get("price") and rt.get("prev"):
+        day = date.fromisoformat(rt["date"])
+        past = full[full.index.date < day]  # 排除 Yahoo 可能已含的當日 K 棒
+        if len(past) < 5:
+            return None
+        avg5 = float(past["Volume"].iloc[-5:].mean()) / 1000
+        if not avg5:
+            return None
+        return {
+            "date": rt["date"], "time": rt["time"], "is_today": day == today, "source": "證交所 MIS 即時",
+            "price": rt["price"], "lots": rt["lots"], "avg5_lots": round(avg5),
+            "ratio": rt["lots"] / avg5, "pct": (rt["price"] / rt["prev"] - 1) * 100,
+            "hot": rt["lots"] / avg5 > HOT_RATIO and rt["price"] > rt["prev"],
+        }
     last, prev = full.iloc[-1], full.iloc[-2]
     avg5 = float(full["Volume"].iloc[-6:-1].mean())
     if not avg5:
         return None
     ratio = float(last["Volume"]) / avg5
     pct = (float(last["Close"]) / float(prev["Close"]) - 1) * 100
-    today = pd.Timestamp.now(tz=TZ).date()
     return {
-        "date": full.index[-1].date().isoformat(),
-        "is_today": full.index[-1].date() == today,
+        "date": full.index[-1].date().isoformat(), "time": "", "source": "Yahoo（約延遲 15–20 分鐘）",
+        "is_today": full.index[-1].date() == today, "price": float(last["Close"]),
         "lots": round(float(last["Volume"]) / 1000), "avg5_lots": round(avg5 / 1000),
         "ratio": ratio, "pct": pct, "hot": ratio > HOT_RATIO and pct > 0,
     }
 
 
 def firsthand_lines(name: str, symbol: str, material: list[dict], insti: dict | None,
-                    insider: list[dict], vol: dict | None) -> str:
+                    insider: list[dict], vol: dict | None, filings: list[dict] | None = None) -> str:
     """給 AI 的第一手情報區塊（純文字）。"""
     lines = [f"【⚡ 第一手源頭情報：{name}（{symbol}）】"]
     if material:
@@ -223,6 +269,10 @@ def firsthand_lines(name: str, symbol: str, material: list[dict], insti: dict | 
                   for m in material[:5]]
     else:
         lines.append("- 🏛️ 官方源頭重訊：今日無本公司重大訊息")
+        if filings:
+            lines.append(f"- 📰 近 7 天重要公告新聞{FILING_LABEL}（營收／法說會／除息／董事會／公開資訊觀測站相關媒體報導，非官方原文）：")
+            lines += [f"  - {m['published']:%Y-%m-%d}｜{m['source']}｜{m['title']}" if m["published"]
+                      else f"  - {m['source']}｜{m['title']}" for m in filings[:5]]
     if insti:
         lines.append(
             f"- 💰 三大法人買賣超（{insti['date']}，單位：張）：外資 {insti['foreign_1d']:+,}、投信 {insti['trust_1d']:+,}、"
@@ -232,7 +282,7 @@ def firsthand_lines(name: str, symbol: str, material: list[dict], insti: dict | 
         lines.append("- 💰 三大法人買賣超：查無資料")
     if vol:
         lines.append(
-            f"- 📊 量能異動（{vol['date']}{'，盤中即時' if vol['is_today'] else ''}）：成交 {vol['lots']:,} 張，"
+            f"- 📊 量能異動（{vol['source']}，{vol['date']} {vol['time']}）：成交價 {vol['price']:,.2f}、累積成交 {vol['lots']:,} 張，"
             f"為近 5 日均量 {vol['avg5_lots']:,} 張的 {vol['ratio']:.2f} 倍，漲跌 {vol['pct']:+.2f}%"
             + ("｜🔥 主力異常爆量進場（量比 > 1.8 且上漲）" if vol["hot"] else ""))
     if insider:
