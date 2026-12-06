@@ -220,7 +220,7 @@ def fetch_mis(symbols: tuple[str, ...]) -> dict[str, dict]:
         if not sym or lots is None:
             continue
         d = str(m.get("d") or "")
-        out[sym] = {"price": price, "lots": int(lots), "prev": prev,
+        out[sym] = {"price": price, "lots": int(lots), "prev": prev, "name": (m.get("n") or "").strip(),
                     "date": f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 else None, "time": m.get("t") or ""}
     return out
 

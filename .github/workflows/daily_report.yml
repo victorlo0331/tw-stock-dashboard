@@ -1,0 +1,48 @@
+# 📊 每日盤後自動巡檢 + Gmail 戰報推播
+# 需在 GitHub 專案 Settings → Secrets and variables → Actions 設定：
+#   Secrets：GEMINI_API_KEY、GMAIL_USER、GMAIL_APP_PASSWORD（Gmail 應用程式密碼）
+#   Variables（選用）：WATCHLIST（例：2330.TW,2317.TW,2454.TW,0050.TW）、MAIL_TO
+name: Daily TW Stock Report
+
+on:
+  schedule:
+    - cron: "45 8 * * 1-5"   # 週一至週五 UTC 08:45 = 台灣時間 16:45（GitHub 排程可能延遲數分鐘）
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "非交易日也強制寄送（測試用）"
+        type: boolean
+        default: true
+
+concurrency:
+  group: daily-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-alert.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-alert.txt
+
+      - name: Run daily alert
+        env:
+          WATCHLIST: ${{ vars.WATCHLIST }}
+          MAIL_TO: ${{ vars.MAIL_TO }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' && inputs.force && '1' || '' }}
+          TZ: Asia/Taipei
+        run: python daily_alert.py

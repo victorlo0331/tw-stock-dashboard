@@ -17,6 +17,7 @@ import yfinance as yf
 from bs4 import BeautifulSoup
 from plotly.subplots import make_subplots
 
+import backtest as bt
 import firsthand as fh
 import market_scan as ms
 import scenarios as mc
@@ -77,7 +78,8 @@ PAGES = [PAGE_HOME, PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK, PAGE_MANUAL]
 PAGE_PARAM = {PAGE_HOME: "home", PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock",
               PAGE_MANUAL: "manual"}
 DEFAULT_BUDGET = 10_000
-STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本", "🔗 供應鏈全景與新訂單情報"]
+STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本", "🔗 供應鏈全景與新訂單情報",
+              "⏳ 歷史策略回測驗證"]
 
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
 KEYWORD_GROUPS = {
@@ -2059,11 +2061,16 @@ USER_MANUAL: list[tuple[str, str]] = [
    或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股與配置**，取得 3 套 AI 購買組合。
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
 3. **深度分析**：在自選股清單按「分析」或看板上的「🔎 深入分析此股」，進入 **📈 個股深度分析工作區**。
-4. **看四個分頁**：
+4. **看五個分頁**：
    - 📊 **K 線圖與 AI 買賣點**：技術指標、買賣點、止盈／停損價位與 AI 綜合解讀
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
+   - ⏳ **歷史策略回測驗證**：用本系統評分規則回測過去 2 年，對比買進持有（詳見第 5️⃣ 節）
+
+**🟢 盤中 30 秒自動更新**：首頁與個股工作區頂部有「🟢 開啟盤中 30 秒自動更新」開關。開啟後每 30 秒只局部刷新
+即時報價、籌碼雷達與持倉損益（證交所 MIS 即時成交價），其他區塊與 AI 報告不會重新載入或閃爍；
+關閉時只在你操作頁面時更新。換頁後開關會回到關閉。
 """),
     ("2️⃣ 如何永久保存自選股與持倉（必讀！）", """
 - 🔒 本系統為保護隱私**不設中央資料庫**，你的自選股、持倉股數、買入均價、可用資金、券商與預算，
@@ -2121,6 +2128,15 @@ USER_MANUAL: list[tuple[str, str]] = [
 - **深藍粗線**＝中位數預測；**深藍色帶**＝50% 信賴區間（一半路徑落在此範圍）；**淺藍色帶**＝90% 信賴區間。
 - 扇形越寬代表波動越大、不確定性越高；看「觸及壓力／支撐機率」與 **VaR 95%**（最差 5% 情境）評估風險。
 - ⚠️ 模擬以歷史波動外推，無法預測黑天鵝事件，請當作機率參考而非預言。
+
+**⏳ 歷史策略回測驗證**（個股工作區第 5 個分頁）
+- 抓過去 2 年日線，逐日計算本系統趨勢評分（均線排列、月線／季線、RSI、MACD），**只用當天以前的資料**：
+  - 空手且評分 **≥ 買進門檻（預設 55）** → **隔日開盤**以全部本金買進（整股＋零股）
+  - 持有中評分 **≤ 賣出門檻（預設 45）** → 隔日開盤賣出；盤中跌破**停損價**（進場訊號日近 20 日最低 × 0.97）→ 停損出場
+- 買賣都計入所選券商手續費（扣除退傭）與賣出證交稅（股票 0.3%／ETF 0.1%）；本金與門檻可自行調整。
+- 卡片：**本系統策略總報酬率 vs 單純買進持有報酬率**、交易總次數、勝率（扣費後獲利的交易比例）、最大回撤 MDD。
+- 圖表：上方收盤價與 🔺買進／🔻賣出點，下方策略與買進持有的資金成長曲線。
+- ⚠️ 前約 60 個交易日用於計算季線；未計滑價、漲跌停無法成交與除權息（使用未還原股價），過去績效不代表未來。
 """),
     ("6️⃣ 供應鏈全景與新訂單情報", """
 **怎麼用**
@@ -2160,14 +2176,35 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 📉 **新聞寫利多，但法人大賣** → 小心「利多出貨」。
 - ⚠️ **內部人申報轉讓** → 未來一段期間可能有籌碼賣壓（贈與、信託等方式不一定在市場賣出，請看轉讓方式）。
 - 盤中量比只算到目前為止的累積成交量，開盤初期量比偏低屬正常。
-- 即時報價快取 15 秒，頁面不會自動跳動；按個股雷達的 **🔄 更新即時報價** 或任何操作即重新讀取。
+- 即時報價快取 15 秒；開啟頂部「🟢 開啟盤中 30 秒自動更新」後雷達每 30 秒自動刷新，
+  未開啟時按個股雷達的 **🔄 更新即時報價** 或任何操作即重新讀取。
   MIS 暫時無法連線時，量比自動改用 Yahoo 成交量（約延遲 15–20 分鐘）並在雷達下方提示。
 
 **🤖 AI 分析權重**：所有 Gemini 分析（買賣點、產業願景、劇本推演、資金配置）都會優先採信官方重訊、三大法人、
 量能異動與內部人申報，權重高於媒體二手新聞；發現「法人大買但新聞未報導」「新聞利多但法人大賣」或內部人申報賣股時，
 會在報告開頭以「🚨 第一手情報警示」提醒，並標註【一手依據】。
 """),
-    ("8️⃣ 常見問題排解（FAQ）", """
+    ("8️⃣ 每日盤後 Gmail 戰報（自動推播）", """
+專案內建 GitHub Actions 排程（`.github/workflows/daily_report.yml` 執行 `daily_alert.py`），
+**週一至週五台灣時間 16:45** 自動巡檢自選股並寄出「📊 台股盤後重點與明日買賣點戰報」到你的 Gmail。
+
+**戰報內容**
+- 每檔收盤價與漲跌、成交張數與量比（證交所 MIS）、三大法人最新買賣超（T86／櫃買）、當日官方重訊、內部人申報轉讓。
+- Gemini AI 濃縮成「📌 今日 3 大重點」「🚨 第一手情報警示」與每檔明日買點／停損／止盈（只能引用提供的數字）。
+- 信件下方附**程式直接產生、未經 AI 的數據總表**，方便核對。未設定 Gemini Key 時只寄數據總表。
+- 非交易日（國定假日）會自動略過不寄。
+
+**設定步驟（只需一次）**
+1. Gmail 帳號開啟「兩步驟驗證」，到 Google 帳戶「應用程式密碼」產生一組 16 碼密碼。
+2. GitHub 專案 → **Settings → Secrets and variables → Actions**：
+   - **Secrets**：`GEMINI_API_KEY`、`GMAIL_USER`（你的 Gmail）、`GMAIL_APP_PASSWORD`（上一步的應用程式密碼）
+   - **Variables**（選用）：`WATCHLIST`（例：`2330.TW,2317.TW,2454.TW,0050.TW`，未設定即用此預設）、`MAIL_TO`（另寄其他信箱）
+3. 到 **Actions → Daily TW Stock Report → Run workflow** 手動一鍵測試發信（預設勾選「非交易日也強制寄送」）。
+
+⚠️ 戰報的自選股清單要在 GitHub `WATCHLIST` 設定，不會自動同步網站上的自選股（網站資料只存在你的瀏覽器網址與本機）。
+GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 GitHub Secrets，不會寫進程式碼。
+"""),
+    ("9️⃣ 常見問題排解（FAQ）", """
 - **Q：AI 顯示暫時高負載（503）或無回應？**
   A：系統會自動等待重試，仍失敗就切換備援模型（結果末尾會註明）。稍等幾秒或**重新點擊按鈕**即可。
 - **Q：自選股或持倉不見了？**
@@ -2191,7 +2228,7 @@ MANUAL_TIPS = [
 
 def page_manual() -> None:
     st.title("📖 系統使用手冊與操作指南")
-    st.caption("8 大實戰教學，點選下方分頁切換章節；左側選單可隨時切回其他功能。")
+    st.caption("9 大實戰教學，點選下方分頁切換章節；左側選單可隨時切回其他功能。")
     for col, (head, body) in zip(st.columns(len(MANUAL_TIPS)), MANUAL_TIPS):
         with col.container(border=True):
             st.markdown(f"**{head}**")
@@ -2565,6 +2602,190 @@ FIRSTHAND_RULE = """
 
 
 # =====================================================================
+# 🟢 盤中 30 秒局部自動更新（@st.fragment）
+# =====================================================================
+LIVE_EVERY = 30  # 秒
+
+
+def live_toggle(key: str) -> bool:
+    return st.toggle("🟢 開啟盤中 30 秒自動更新", key=key,
+                     help="開啟後每 30 秒只局部刷新即時報價、籌碼雷達與損益數字（證交所 MIS 零延遲報價），"
+                          "不會重新載入整頁，也不會中斷正在閱讀的 AI 報告。")
+
+
+def run_live(fn, live: bool, *args) -> None:
+    """以 st.fragment 執行 fn：開關開啟時 run_every=30 秒局部重跑，關閉時只在整頁重新整理時更新。"""
+    st.fragment(run_every=LIVE_EVERY if live else None)(fn)(*args)
+
+
+def live_stamp(live: bool) -> None:
+    now = pd.Timestamp.now(tz=TZ).strftime("%H:%M:%S")
+    st.caption(f"🕒 最後更新 {now}" + (f"｜🟢 每 {LIVE_EVERY} 秒自動更新中" if live else "｜自動更新已關閉"))
+
+
+def live_calcs(positions: dict[str, dict], rt_map: dict[str, dict]) -> dict[str, dict]:
+    """持倉損益：優先用證交所 MIS 即時成交價，查無時用 Yahoo 最新收盤。"""
+    out = {}
+    for sym, p in positions.items():
+        price = (rt_map.get(sym) or {}).get("price")
+        if not price:
+            snap = stock_snapshot(sym, period)
+            price = snap["close"] if snap else None
+        if price:
+            out[sym] = calc_position(sym, p["shares"], p["cost"], float(price))
+    return out
+
+
+def home_live_block(positions: dict[str, dict], watch: list[str]) -> None:
+    """首頁頂部：⚡ 籌碼雷達＋💼 帳面資產總覽（即時價計算）。"""
+    live = st.session_state.get("live_home", False)
+    targets = list(positions) or watch
+    if targets:
+        render_home_radar(targets, watch)
+    calcs = live_calcs(positions, mis_quotes(list(positions)) if positions else {})
+
+    st.subheader("💼 帳面資產總覽")
+    cost = sum(c["total_cost"] for c in calcs.values())
+    mv = sum(c["market_value"] for c in calcs.values())
+    net = sum(c["net"] for c in calcs.values())
+    k1, k2, k3, k4 = st.columns(4, border=True)
+    k1.metric("總投入成本", f"{cost:,.0f} 元")
+    k2.metric("目前總市值", f"{mv:,.0f} 元", help="以證交所 MIS 即時成交價計算；查無時用最新收盤價")
+    k3.metric("預估淨損益", f"{net:+,.0f} 元", f"{net / cost * 100:+.2f}%" if cost else None,
+              delta_color="inverse",  # 台股慣例：賺紅賠綠
+              help=f"已預扣賣出手續費與證交稅（券商：{fee_rule()['label']}）")
+    k4.metric("可用現金餘額", f"{st.session_state.get('cash', 0):,.0f} 元")
+    live_stamp(live)
+    if not positions:
+        st.info("尚未輸入持倉。請在左側「⭐ 自選股管理 → 💰 編輯持倉成本」填入持有股數與買入均價。")
+    elif missing := [s for s in positions if s not in calcs]:
+        st.caption(f"⚠️ {'、'.join(missing)} 暫時抓不到股價，未計入總覽。")
+
+
+def stock_live_block(symbol: str) -> None:
+    """個股頁頂部：持倉即時損益＋⚡ 第一手異動與籌碼雷達。"""
+    live = st.session_state.get("live_stock", False)
+    rt_map = mis_quotes([symbol])
+    if pos := st.session_state.positions.get(symbol):
+        if c := live_calcs({symbol: pos}, rt_map).get(symbol):
+            h1, h2, h3 = st.columns(3, border=True)
+            h1.metric("持倉即時市值", f"{c['market_value']:,.0f} 元", f"現價 {c['price']:,.2f}", delta_color="off")
+            h2.metric("即時預估淨損益", f"{c['net']:+,.0f} 元", f"{c['net_pct']:+.2f}%", delta_color="inverse",
+                      help=f"已預扣賣出手續費與證交稅（券商：{fee_rule()['label']}）")
+            h3.metric("含次月退傭實拿", f"{c['net_rebate']:+,.0f} 元", delta_color="off")
+    render_firsthand_radar(firsthand_data(symbol, rt_map))
+    live_stamp(live)
+
+
+# =====================================================================
+# ⏳ 歷史策略回測驗證（過去 2 年日線；計入手續費、退傭與證交稅）
+# =====================================================================
+BT_BUY_TH, BT_SELL_TH = 55, 45  # 預設門檻：與燈號「≥55 偏多、≤45 偏空」一致
+
+
+@st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
+def backtest_signals(symbol: str, last_date: str) -> tuple[pd.Series, pd.Series]:
+    """逐日計算趨勢評分（只用當日以前的資料）與停損價（近 20 日最低 × 0.97）。last_date 只用於快取鍵。"""
+    full = _load_full_history(symbol)
+    valid = full.dropna(subset=["MA60", "RSI", "DIF", "DEA", "HIST"])
+    if valid.empty:
+        return pd.Series(dtype=float), pd.Series(dtype=float)
+    start = full.index.get_loc(valid.index[0])
+    scores, stops = [], []
+    for i in range(start, len(full)):
+        w = full.iloc[: i + 1]
+        scores.append(score_signals(w)[0])
+        stops.append(float(w["Low"].iloc[-20:].min()) * 0.97)
+    idx = full.index[start:]
+    return pd.Series(scores, index=idx), pd.Series(stops, index=idx)
+
+
+def net_fee(amount: float, odd: bool, rule: dict) -> int:
+    """實際負擔的手續費：次月退傭制 = 牌告手續費 − 退傭；當下折抵制 = 折後手續費。"""
+    fee = charged_fee(amount, odd, rule)
+    return fee if rule.get("instant") else fee - _floor(fee * (1 - rule["discount"]))
+
+
+def bt_fee(n: int, price: float, rule: dict) -> int:
+    lots, odd = divmod(n, 1000)
+    return net_fee(lots * 1000 * price, False, rule) + net_fee(odd * price, True, rule)
+
+
+def render_backtest(symbol: str, name: str) -> None:
+    st.subheader("⏳ 歷史策略回測驗證")
+    st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測過去 2 年日線：評分 ≥ 買進門檻 → 隔日開盤全額買進；"
+               "評分 ≤ 賣出門檻 → 隔日開盤賣出；盤中跌破停損價（進場訊號日近 20 日最低 × 0.97）→ 停損出場。"
+               "買賣皆計入所選券商手續費（含退傭）、賣出證交稅（股票 0.3%／ETF 0.1%）。")
+    c1, c2, c3 = st.columns(3)
+    capital = c1.number_input("模擬本金（元）", min_value=10_000, max_value=100_000_000, value=1_000_000,
+                              step=100_000, key="bt_capital")
+    buy_th = c2.slider("買進門檻（評分 ≥）", 50, 85, BT_BUY_TH, key="bt_buy")
+    sell_th = c3.slider("賣出門檻（評分 ≤）", 15, 50, BT_SELL_TH, key="bt_sell")
+
+    full = _load_full_history(symbol)
+    with st.spinner("逐日計算歷史評分並模擬交易…"):
+        scores, stops = backtest_signals(symbol, str(full.index[-1].date()))
+    if len(scores) < 30:
+        st.warning("歷史資料不足（需至少約 90 個交易日），無法回測。")
+        return
+    rule = fee_rule()
+    tax = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
+
+    def buy_fn(cash: float, price: float) -> tuple[int, int]:
+        n = max_buy_shares(cash, price, rule)
+        return n, _round(n * price) + bt_fee(n, price, rule)
+
+    def sell_fn(n: int, price: float) -> int:
+        return _round(n * price) - bt_fee(n, price, rule) - _floor(n * price * tax)
+
+    r = bt.run_backtest(full, scores, stops, capital, buy_fn, sell_fn, buy_th, sell_th)
+    if not r["bh_feasible"]:
+        st.warning("模擬本金不足以買進 1 股，請提高本金。")
+        return
+
+    st.caption(f"回測期間：{r['start']:%Y-%m-%d} ～ {r['end']:%Y-%m-%d}（前約 60 個交易日用於計算季線等指標）｜"
+               f"券商：{rule['label']}")
+    diff = r["total_return"] - r["bh_return"]
+    k1, k2, k3, k4, k5 = st.columns(5, border=True)
+    k1.metric("本系統策略總報酬率", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有",
+              delta_color="inverse")
+    k2.metric("單純買進持有報酬率", f"{r['bh_return']:+.2f}%")
+    k3.metric("交易總次數", f"{r['n_trades']} 次", "期末仍持有中" if r["open_position"] else None, delta_color="off")
+    k4.metric("勝率", f"{r['win_rate']:.1f}%" if r["win_rate"] is not None else "—",
+              help="已完成交易中，扣除手續費與證交稅後獲利的比例")
+    k5.metric("最大回撤 MDD", f"{r['mdd']:.2f}%", f"買進持有 {r['bh_mdd']:.2f}%", delta_color="off")
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.45, 0.55], vertical_spacing=0.06,
+                        subplot_titles=("收盤價與進出場點", "資金成長曲線（元）"))
+    px = full.loc[r["equity"].index, "Close"]
+    fig.add_trace(go.Scatter(x=px.index, y=px, name="收盤價", line=dict(color="#607d8b", width=1.2)), row=1, col=1)
+    buys = [m for m in r["marks"] if m["side"] == "buy"]
+    sells = [m for m in r["marks"] if m["side"] == "sell"]
+    fig.add_trace(go.Scatter(x=[m["date"] for m in buys], y=[m["price"] for m in buys], mode="markers", name="買進",
+                             marker=dict(symbol="triangle-up", size=11, color=UP_COLOR)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=[m["date"] for m in sells], y=[m["price"] for m in sells], mode="markers", name="賣出",
+                             text=[m["reason"] for m in sells], hovertemplate="%{x|%Y-%m-%d} %{text}<br>%{y:,.2f}",
+                             marker=dict(symbol="triangle-down", size=11, color=DOWN_COLOR)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=r["equity"].index, y=r["equity"], name="本系統策略",
+                             line=dict(color="#1565c0", width=2)), row=2, col=1)
+    fig.add_trace(go.Scatter(x=r["bh_equity"].index, y=r["bh_equity"], name="買進持有",
+                             line=dict(color="#9e9e9e", width=1.5, dash="dot")), row=2, col=1)
+    fig.add_hline(y=capital, line=dict(color="#bdbdbd", width=1, dash="dash"), row=2, col=1)
+    fig.update_layout(height=620, hovermode="x unified", margin=dict(l=10, r=10, t=40, b=10),
+                      legend=dict(orientation="h", y=1.08))
+    st.plotly_chart(fig, width="stretch")
+
+    if r["trades"]:
+        with st.expander(f"📋 交易明細（{r['n_trades']} 筆已完成交易）"):
+            tdf = pd.DataFrame(r["trades"]).rename(columns={"pnl": "淨損益(元)"})
+            for col in ("進場日", "出場日"):
+                tdf[col] = pd.to_datetime(tdf[col]).dt.strftime("%Y-%m-%d")
+            st.dataframe(tdf.round({"進場價": 2, "出場價": 2, "報酬率%": 2}), hide_index=True, width="stretch")
+    st.caption("⚠️ 回測以歷史資料模擬，未計入滑價、漲跌停無法成交與除權息調整（使用未還原股價），"
+               "過去績效不代表未來報酬，僅供驗證策略特性參考。")
+
+
+# =====================================================================
 # 頁面：🏠 個人投資戰情室首頁（極簡：資產卡片／股息股東會／重大資訊）
 # =====================================================================
 TWSE_DIVIDEND = "https://openapi.twse.com.tw/v1/opendata/t187ap45_L"   # 上市公司股利分派情形
@@ -2690,32 +2911,11 @@ def home_news(symbol: str, name: str, material: dict[str, list[dict]], limit: in
 def page_home() -> None:
     st.title("🏠 個人投資戰情室")
     positions = {s: p for s, p in st.session_state.positions.items() if p.get("shares", 0) > 0}
-    calcs, _ = portfolio_calcs(period)
-    calcs = {s: c for s, c in calcs.items() if s in positions}
-
-    # ⚡ 第一手異動與籌碼雷達（持股優先；沒有持股時看自選股）
     watch = st.session_state.watchlist
-    if positions or watch:
-        with st.spinner("讀取官方重訊、三大法人與量能異動…"):
-            render_home_radar(list(positions) or list(watch), list(watch))
-
-    # 區塊一：💼 帳面資產總覽
-    st.subheader("💼 帳面資產總覽")
-    cost = sum(c["total_cost"] for c in calcs.values())
-    mv = sum(c["market_value"] for c in calcs.values())
-    net = sum(c["net"] for c in calcs.values())
-    k1, k2, k3, k4 = st.columns(4, border=True)
-    k1.metric("總投入成本", f"{cost:,.0f} 元")
-    k2.metric("目前總市值", f"{mv:,.0f} 元")
-    k3.metric("預估淨損益", f"{net:+,.0f} 元", f"{net / cost * 100:+.2f}%" if cost else None,
-              delta_color="inverse",  # 台股慣例：賺紅賠綠
-              help=f"已預扣賣出手續費與證交稅（券商：{fee_rule()['label']}）")
-    k4.metric("可用現金餘額", f"{st.session_state.get('cash', 0):,.0f} 元")
+    live = live_toggle("live_home")
+    run_live(home_live_block, live, positions, list(watch))
     if not positions:
-        st.info("尚未輸入持倉。請在左側「⭐ 自選股管理 → 💰 編輯持倉成本」填入持有股數與買入均價。")
         return
-    if missing := [s for s in positions if s not in calcs]:
-        st.caption(f"⚠️ {'、'.join(missing)} 暫時抓不到股價，未計入總覽。")
 
     # 區塊二：📅 持股股息與股東會一覽表
     st.subheader("📅 持股股息與股東會")
@@ -3467,10 +3667,10 @@ def page_stock() -> None:
     c3.markdown(big_number("漲跌金額", f"{arrow} {abs(change):,.2f}", color), unsafe_allow_html=True)
     c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
     render_global_bar(load_global_indicators())  # 🌐 國際風向球
+    live = live_toggle("live_stock")
     with st.spinner("讀取官方重訊、三大法人與量能異動…"):
-        fd = firsthand_data(symbol)
-    render_firsthand_radar(fd)
-    first_block = firsthand_block(symbol, name, fd)
+        run_live(stock_live_block, live, symbol)  # 即時報價、持倉損益、籌碼雷達：開啟時每 30 秒局部刷新
+        first_block = firsthand_block(symbol, name)
 
     # =====================================================================
     # 💰 個人持倉損益儀表板（只有持股時顯示）
@@ -3510,7 +3710,7 @@ def page_stock() -> None:
                    firsthand_block=first_block)
 
     # 子分頁開啟狀態會被記住：按下 AI／模擬按鈕重新整理後仍停留在同一分頁，且只渲染目前開啟的分頁
-    t_chart, t_vision, t_sim, t_chain = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
+    t_chart, t_vision, t_sim, t_chain, t_bt = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
     if t_chart.open:
         with t_chart:
             # =====================================================================
@@ -3856,6 +4056,10 @@ def page_stock() -> None:
     if t_chain.open:
         with t_chain:
             render_supply_chain(symbol, name, fund)
+
+    if t_bt.open:
+        with t_bt:
+            render_backtest(symbol, name)
 
 
 # =====================================================================
