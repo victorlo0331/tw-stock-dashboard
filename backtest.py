@@ -68,7 +68,7 @@ class _Book:
         self.round_qty += qty
         self.actions.append({"date": day, "action": action, "side": "buy", "price": px, "qty": qty,
                              "after": self.shares, "avg": self.basis / self.shares, "first": self.first_day,
-                             "pnl": None, "ret": None, "reason": reason})
+                             "pnl": None, "ret": None, "reason": reason, "cash": self.cash, "cost": cost})
         return True
 
     def sell(self, day, px: float, qty: int, action: str, reason: str) -> None:
@@ -85,7 +85,8 @@ class _Book:
         self.round_pnl += pnl
         self.actions.append({"date": day, "action": action, "side": "sell", "price": px, "qty": qty,
                              "after": self.shares, "avg": avg, "first": self.first_day,
-                             "pnl": pnl, "ret": (proceeds / part - 1) * 100 if part else 0.0, "reason": reason})
+                             "pnl": pnl, "ret": (proceeds / part - 1) * 100 if part else 0.0, "reason": reason,
+                             "cash": self.cash, "proceeds": proceeds})
         if self.shares == 0:  # 一輪結束：記錄一筆完整交易（勝率與交易次數以此計算）
             self.basis = 0.0
             self.trades.append({"進場日": self.first_day, "進場價": self.first_px, "出場日": day, "出場價": px,
@@ -142,7 +143,7 @@ def _finish(book: "_Book", d: pd.DataFrame, a: dict, equity: np.ndarray, capital
     for x in book.actions:
         held.loc[x["date"]:] = x["after"]
     return {
-        "equity": eq, "bh_equity": bh, "trades": trades, "actions": book.actions, "held": held,
+        "capital": float(capital), "equity": eq, "bh_equity": bh, "trades": trades, "actions": book.actions, "held": held,
         "marks": [{"date": x["date"], "price": x["price"], "side": x["side"], "reason": x["action"]}
                   for x in book.actions],
         "total_return": (eq.iloc[-1] / capital - 1) * 100,
