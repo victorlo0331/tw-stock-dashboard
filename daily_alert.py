@@ -292,8 +292,8 @@ def build_email(facts: list[dict], ai_html: str | None, date_text: str, source: 
         summary = (f"<p style='font-size:15px'>💼 持股帳面預估淨損益：<b style='color:{_color(net)}'>{net:+,.0f} 元"
                    f"（{net / cost * 100:+.2f}%）</b>｜總成本 {cost:,} 元｜市值 {sum(h['market_value'] for h in held):,.0f} 元</p>")
     return f"""<div style="font-family:-apple-system,'Microsoft JhengHei',sans-serif;max-width:720px;margin:auto;color:#212121">
-<p style="font-size:12px;color:{'#2e7d32' if status.startswith('☁️') else '#c62828'};margin:0 0 8px">{html.escape(status)}</p>
 <h2 style="margin-bottom:4px">📊 台股盤後重點與明日買賣點戰報</h2>
+<p style="font-size:12px;color:{'#2e7d32' if status.startswith('☁️') else '#c62828'};margin:0 0 4px">{html.escape(status)}</p>
 <p style="color:#757575;margin-top:0">{date_text}｜{source} {len(facts)} 檔｜三大法人單位：張（紅＝買超、綠＝賣超）</p>
 {summary}
 {ai}
