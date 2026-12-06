@@ -1,7 +1,9 @@
 # 📊 每日盤後自動巡檢 + Gmail 戰報推播
 # 需在 GitHub 專案 Settings → Secrets and variables → Actions 設定：
-#   Secrets：GEMINI_API_KEY、GMAIL_USER、GMAIL_APP_PASSWORD（Gmail 應用程式密碼）
-#   Variables（選用）：WATCHLIST（例：2330.TW,2317.TW,2454.TW,0050.TW）、MAIL_TO
+#   Secrets：GEMINI_API_KEY、GMAIL_USER、GMAIL_APP_PASSWORD（Gmail 應用程式密碼）、
+#            SUPABASE_URL、SUPABASE_KEY（選用：讀取雲端真實持股）
+#   Variables（選用）：WATCHLIST（例：2330.TW,2317.TW,2454.TW,0050.TW）、MAIL_TO、
+#            PORTFOLIO_EMAIL（要讀哪個網站登入 Email 的持股，預設同 GMAIL_USER）
 name: Daily TW Stock Report
 
 on:
@@ -40,6 +42,9 @@ jobs:
         env:
           WATCHLIST: ${{ vars.WATCHLIST }}
           MAIL_TO: ${{ vars.MAIL_TO }}
+          PORTFOLIO_EMAIL: ${{ vars.PORTFOLIO_EMAIL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}

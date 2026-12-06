@@ -8,3 +8,5 @@ google-genai
 numpy
 scipy
 requests
+supabase
+Authlib>=1.3.2

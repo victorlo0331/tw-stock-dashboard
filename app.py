@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 from plotly.subplots import make_subplots
 
 import backtest as bt
+import cloud
 import firsthand as fh
 import market_scan as ms
 import scenarios as mc
@@ -2038,9 +2039,140 @@ def plan_recommended(plan: dict) -> list[dict]:
 
 
 # =====================================================================
+# ☁️ Supabase 雲端同步（只對 st.user 登入者啟用；未登入時沿用網址參數＋localStorage）
+# =====================================================================
+def secret_value(name: str) -> str:
+    try:
+        v = st.secrets.get(name, "")
+    except Exception:  # 沒有 secrets.toml 時存取會拋錯
+        v = ""
+    return str(v or os.environ.get(name, "")).strip()
+
+
+def auth_configured() -> bool:
+    try:
+        return "auth" in st.secrets
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def login_email() -> str | None:
+    """目前登入者 Email（st.user）。未登入回傳 None：為避免公開網址的訪客共用、覆寫同一筆資料，未登入不啟用雲端同步。"""
+    try:
+        if st.user.is_logged_in:
+            return str(st.user.get("email") or "").strip().lower() or None
+    except Exception:  # noqa: BLE001  未設定登入功能
+        pass
+    return None
+
+
+@st.cache_resource(show_spinner=False)
+def cloud_client(url: str, key: str):
+    return cloud.make_client(url, key)
+
+
+def cloud_ctx():
+    """回傳 (Supabase client, Email)；未登入、未設定金鑰或連線建立失敗時回傳 None。"""
+    email, url, key = login_email(), secret_value("SUPABASE_URL"), secret_value("SUPABASE_KEY")
+    if not (email and url and key):
+        return None
+    try:
+        return cloud_client(url, key), email
+    except Exception as e:  # noqa: BLE001
+        st.session_state.cloud_error = str(e)
+        return None
+
+
+def portfolio_payload() -> dict:
+    return {
+        "watchlist": list(st.session_state.watchlist),
+        "positions": {s: {"shares": p["shares"], "cost": p["cost"]} for s, p in st.session_state.positions.items()},
+        "cash": st.session_state.cash, "broker": st.session_state.broker_code, "bfee": custom_fee_param(),
+        "budget": st.session_state.budget,
+    }
+
+
+def apply_portfolio(data: dict) -> None:
+    """雲端資料還原到畫面（沿用網址參數的解析與驗證規則），並阻止 localStorage 舊資料覆蓋。"""
+    st.session_state.watchlist = parse_watchlist(",".join(map(str, data.get("watchlist") or [])))
+    set_positions(parse_positions(format_positions(cloud.holdings(data))))
+    init_broker(data.get("broker"), data.get("bfee"))
+    set_cash(data.get("cash", 0))
+    if data.get("budget"):
+        set_budget(data["budget"])
+    st.session_state.wl_from_default = False
+    st.session_state.broker_from_url = st.session_state.cash_from_url = st.session_state.budget_from_url = True
+
+
+def cloud_restore() -> None:
+    """每個工作階段第一次載入時，從 Supabase 讀取登入者的 portfolio_json；連不上時退回網址參數（已由 init_watchlist 載入）。"""
+    if "cloud_state" in st.session_state:
+        return
+    ctx = cloud_ctx()
+    if not ctx:
+        st.session_state.cloud_state = "off"
+        return
+    client, email = ctx
+    try:
+        data = cloud.load_portfolio(client, email)
+    except Exception as e:  # noqa: BLE001  連不上：本次不寫入，避免用網址舊資料覆蓋雲端
+        st.session_state.cloud_state, st.session_state.cloud_error = "error", str(e)
+        return
+    st.session_state.cloud_state = "on"
+    st.session_state.cloud_last = None
+    if data:
+        apply_portfolio(data)
+        st.session_state.cloud_last = json.dumps(portfolio_payload(), sort_keys=True)
+        flash("success", f"☁️ 已從雲端還原 {len(st.session_state.watchlist)} 檔自選股"
+                         f"與 {len(st.session_state.positions)} 筆持倉。")
+
+
+def cloud_save() -> None:
+    """內容有變動才 upsert（自選股、持倉、可用資金、券商、預算）；失敗時下次重跑自動重試。"""
+    if st.session_state.get("cloud_state") != "on":
+        return
+    ctx = cloud_ctx()
+    if not ctx:
+        return
+    payload = portfolio_payload()
+    blob = json.dumps(payload, sort_keys=True)
+    if blob == st.session_state.get("cloud_last"):
+        return
+    try:
+        cloud.save_portfolio(*ctx, payload)
+        st.session_state.cloud_last = blob
+        st.session_state.pop("cloud_error", None)
+    except Exception as e:  # noqa: BLE001
+        st.session_state.cloud_error = str(e)
+        st.toast("☁️ 雲端同步暫時失敗，下次操作時會自動重試。")
+
+
+def render_cloud_panel() -> None:
+    st.header("☁️ 雲端同步")
+    email, state = login_email(), st.session_state.get("cloud_state")
+    has_db = bool(secret_value("SUPABASE_URL") and secret_value("SUPABASE_KEY"))
+    if email:
+        if state == "on":
+            st.success(f"已登入 {email}，自選股與持倉自動同步到雲端（跨裝置）。")
+        elif state == "error":
+            st.warning("雲端資料庫暫時連不上，本次改用網址參數保存（不會覆寫雲端資料）。重新整理可重試。")
+        elif not has_db:
+            st.info("管理者尚未設定 SUPABASE_URL／SUPABASE_KEY，雲端同步未啟用。")
+        st.button("登出", on_click=st.logout, width="stretch")
+    elif auth_configured() and has_db:
+        st.caption("登入後自選股、持倉、可用資金與券商設定會自動同步到雲端，換手機或電腦登入即可還原。")
+        st.button("🔐 登入啟用雲端同步", on_click=st.login, width="stretch")
+    else:
+        st.caption("雲端同步需由管理者設定登入功能（[auth]）與 Supabase 金鑰；目前資料保存在網址與瀏覽器中。")
+    if st.session_state.get("cloud_error") and email:
+        st.caption(f"⚠️ 最近一次雲端錯誤：{st.session_state.cloud_error[:120]}")
+
+
+# =====================================================================
 # 側邊欄
 # =====================================================================
 init_watchlist()
+cloud_restore()  # 登入者：雲端資料優先；未登入或連不上：沿用網址參數
 
 # =====================================================================
 # 📖 系統使用手冊（左側導航選「📖 系統使用手冊」後於右側主畫面以分頁呈現）
@@ -2073,7 +2205,18 @@ USER_MANUAL: list[tuple[str, str]] = [
 關閉時只在你操作頁面時更新。換頁後開關會回到關閉。
 """),
     ("2️⃣ 如何永久保存自選股與持倉（必讀！）", """
-- 🔒 本系統為保護隱私**不設中央資料庫**，你的自選股、持倉股數、買入均價、可用資金、券商與預算，
+**☁️ 方法一：登入雲端同步（跨裝置，推薦）**
+- 左側「☁️ 雲端同步」按 **🔐 登入啟用雲端同步**，登入後系統以你的**登入 Email** 為帳號，
+  打開網頁時自動從 Supabase 雲端資料庫（`user_portfolios` 資料表）還原自選股、持股股數、買入均價、可用資金、券商設定與預算。
+- 之後每次新增／刪除自選股、修改持倉、可用資金或券商，都會**即時自動寫入雲端**；換手機或電腦登入同一個帳號就能看到相同資料。
+- 第一次登入且雲端還沒有資料時，會把目前畫面上的清單（網址或瀏覽器備份）上傳成你的雲端資料。
+- 雲端暫時連不上時，左側會顯示提醒，本次改用網址參數保存，**不會用舊資料覆蓋雲端**；重新整理即可重試。
+- 🔒 **未登入時不啟用雲端同步**（避免公開網址的訪客看到或改到別人的資料），資料照舊存在網址與瀏覽器（見方法二）。
+- 管理者設定：Streamlit Secrets 加入 `SUPABASE_URL`、`SUPABASE_KEY`（建議 service_role key，只存在伺服器端）與登入設定 `[auth]`；
+  資料表建立 SQL 寫在專案 `cloud.py` 開頭說明。
+
+**🔗 方法二：網址＋瀏覽器備份（未登入時）**
+- 🔒 未登入時本系統**不集中儲存**你的資料，你的自選股、持倉股數、買入均價、可用資金、券商與預算，
   都即時同步在**瀏覽器網址列**（例如 `?wl=2330.TW,0050.TW&pos=...&cash=...&broker=...`），
   並自動備份一份在本機瀏覽器（localStorage）。
 - ⭐ **新增或修改完畢後，請務必按 `Ctrl + D`（Mac：`⌘ + D`）加入書籤**；手機請點「分享 → 加入書籤／加入主畫面」。
@@ -2186,22 +2329,31 @@ USER_MANUAL: list[tuple[str, str]] = [
 """),
     ("8️⃣ 每日盤後 Gmail 戰報（自動推播）", """
 專案內建 GitHub Actions 排程（`.github/workflows/daily_report.yml` 執行 `daily_alert.py`），
-**週一至週五台灣時間 16:45** 自動巡檢自選股並寄出「📊 台股盤後重點與明日買賣點戰報」到你的 Gmail。
+**週一至週五台灣時間 16:45** 自動巡檢並寄出「📊 台股盤後重點與明日買賣點戰報」到你的 Gmail。
+
+**巡檢哪些股票？**
+1. 優先讀取 Supabase 雲端中 **`PORTFOLIO_EMAIL`（預設等於 `GMAIL_USER`）** 的真實持股（持有股數 > 0）——
+   請用**同一個 Email 登入網站**並同步持倉。
+2. 雲端沒有持股時，改用 GitHub `WATCHLIST` 變數；沒設定則用雲端自選股；再沒有則用預設 2330、2317、2454、0050。
 
 **戰報內容**
 - 每檔收盤價與漲跌、成交張數與量比（證交所 MIS）、三大法人最新買賣超（T86／櫃買）、當日官方重訊、內部人申報轉讓。
 - Gemini AI 濃縮成「📌 今日 3 大重點」「🚨 第一手情報警示」與每檔明日買點／停損／止盈（只能引用提供的數字）。
-- 信件下方附**程式直接產生、未經 AI 的數據總表**，方便核對。未設定 Gemini Key 時只寄數據總表。
+- 有持股時：信件開頭顯示**持股帳面預估淨損益總計**，AI 對每檔持股給出「**明日持倉建議：續抱／分批止盈／停損出場**」，
+  並依買入均價、淨損益%、停損參考價與壓力價說明理由（損益以牌告手續費 0.1425% 與證交稅預扣，未計退傭，可能與網站所選券商略有差異）。
+- 信件下方附**程式直接產生、未經 AI 的數據總表**（含持倉淨損益欄），方便核對。未設定 Gemini Key 時只寄數據總表。
 - 非交易日（國定假日）會自動略過不寄。
 
 **設定步驟（只需一次）**
 1. Gmail 帳號開啟「兩步驟驗證」，到 Google 帳戶「應用程式密碼」產生一組 16 碼密碼。
 2. GitHub 專案 → **Settings → Secrets and variables → Actions**：
-   - **Secrets**：`GEMINI_API_KEY`、`GMAIL_USER`（你的 Gmail）、`GMAIL_APP_PASSWORD`（上一步的應用程式密碼）
-   - **Variables**（選用）：`WATCHLIST`（例：`2330.TW,2317.TW,2454.TW,0050.TW`，未設定即用此預設）、`MAIL_TO`（另寄其他信箱）
+   - **Secrets**：`GEMINI_API_KEY`、`GMAIL_USER`（你的 Gmail）、`GMAIL_APP_PASSWORD`（上一步的應用程式密碼）、
+     `SUPABASE_URL`、`SUPABASE_KEY`（讀取雲端持股，與網站相同）
+   - **Variables**（選用）：`WATCHLIST`（例：`2330.TW,2317.TW,2454.TW,0050.TW`）、`MAIL_TO`（另寄其他信箱）、
+     `PORTFOLIO_EMAIL`（網站登入 Email 與 Gmail 不同時填寫）
 3. 到 **Actions → Daily TW Stock Report → Run workflow** 手動一鍵測試發信（預設勾選「非交易日也強制寄送」）。
 
-⚠️ 戰報的自選股清單要在 GitHub `WATCHLIST` 設定，不會自動同步網站上的自選股（網站資料只存在你的瀏覽器網址與本機）。
+⚠️ 沒有設定 Supabase 或網站未登入同步時，戰報讀不到網站上的持倉，只會依 `WATCHLIST` 巡檢。
 GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 GitHub Secrets，不會寫進程式碼。
 """),
     ("9️⃣ 常見問題排解（FAQ）", """
@@ -2319,8 +2471,14 @@ with st.sidebar:
     if lvl := asset_level(period):
         st.markdown(f"<div style='font-size:13px;margin:4px 0'>📊 <b>資產水位</b><br>{lvl['text']}</div>",
                     unsafe_allow_html=True)
-    st.caption("💾 清單與持倉只保存在你自己的瀏覽器與網址中（網站不會集中儲存，與其他使用者完全分開），"
-               "重新整理或網站更新後都會保留；也可加入書籤或換裝置開啟。")
+    if st.session_state.get("cloud_state") == "on":
+        st.caption("💾 清單與持倉已同步到雲端（依登入 Email 分開保存），同時保留網址與瀏覽器備份。")
+    else:
+        st.caption("💾 清單與持倉只保存在你自己的瀏覽器與網址中（網站不會集中儲存，與其他使用者完全分開），"
+                   "重新整理或網站更新後都會保留；也可加入書籤或換裝置開啟。")
+
+    st.divider()
+    render_cloud_panel()
 
     st.divider()
     st.header("🤖 AI 設定")
@@ -2360,6 +2518,7 @@ elif "cash" in st.query_params:
 st.query_params["budget"] = str(st.session_state.budget)
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
+cloud_save()  # ☁️ 登入者：自選股／持倉／現金／券商有變動時即時 upsert 到 Supabase
 
 # =====================================================================
 # ⚡ 第一手源頭資訊引擎（官方重訊／三大法人／內部人申報／盤中爆量）— 快取包裝與雷達區塊
