@@ -75,7 +75,7 @@ PAGES = [PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK, PAGE_MANUAL]
 PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock",
               PAGE_MANUAL: "manual"}
 DEFAULT_BUDGET = 10_000
-STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本"]
+STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本", "🔗 供應鏈全景與新訂單情報"]
 
 # 波動關鍵字：分類 → (徽章顏色, 關鍵字)
 KEYWORD_GROUPS = {
@@ -323,7 +323,7 @@ def fetch_fundamentals(symbol: str) -> dict:
         info = yf.Ticker(symbol).info or {}
     except Exception:
         info = {}
-    keys = ["quoteType", "sector", "industry", "longBusinessSummary", "trailingPE", "forwardPE",
+    keys = ["quoteType", "longName", "shortName", "sector", "industry", "longBusinessSummary", "trailingPE", "forwardPE",
             "revenueGrowth", "grossMargins", "returnOnEquity", "marketCap"]
     return {k: info.get(k) for k in keys}
 
@@ -549,6 +549,125 @@ GLOBAL_FORMAT = """
 ### 3. 對買賣點與止盈停損的影響
 說明國際因素是否需要調整上述買點、止盈目標或停損防線（例如費半重挫時提早執行移動停利）。
 若國際新聞不足，請明說並只依指標分析。"""
+
+
+# =====================================================================
+# 🔗 供應鏈全景與新訂單情報：雙軌 Google News 搜尋（訂單合作／上中下游供應鏈）
+# =====================================================================
+SC_DAYS = 60   # 搜尋時間範圍（天）
+SC_LIMIT = 8   # 每組保留最相關的新聞則數
+SC_EN_LIMIT = 4  # 英文國際合作新聞則數
+ORDER_TERMS_ZH = "(訂單 OR 合作 OR 簽約 OR 大單 OR 擴產 OR 客戶)"
+ORDER_TERMS_EN = "(order OR contract OR partnership OR deal OR customer OR expansion)"
+CHAIN_TERMS_ZH = "(供應鏈 OR 上游 OR 下游 OR 供應商 OR 概念股)"
+_EN_SUFFIX_RE = re.compile(r"[,\s]+(co\.?|ltd\.?|limited|corporation|corp\.?|inc\.?|incorporated|company|"
+                           r"holdings?|group|plc|s\.a\.)$", re.I)
+
+
+def english_name(fund: dict) -> str | None:
+    """取 Yahoo 英文公司名並去掉 Co., Ltd. 等字尾；不是英文時回傳 None。"""
+    for raw in (fund.get("longName"), fund.get("shortName")):
+        n = str(raw or "").strip()
+        if not n or not n.isascii():
+            continue
+        prev = None
+        while prev != n:
+            prev, n = n, _EN_SUFFIX_RE.sub("", n).strip(" ,.")
+        if len(n) >= 3:
+            return n
+    return None
+
+
+def search_recent_news(query: str, limit: int = SC_LIMIT, days: int = SC_DAYS, lang: str = "zh") -> list[dict]:
+    """近 N 天 Google News，保留 RSS 相關度排序，去除重複與過期標題。"""
+    cutoff = datetime.now(timezone.utc) - pd.Timedelta(days=days)
+    out, seen = [], set()
+    for n in fetch_google_news(f"{query} when:{days}d", limit=40, lang=lang):
+        key = re.sub(r"\W", "", n["title"].lower())[:40]
+        if not n["title"] or key in seen or (n["published"] and n["published"] < cutoff):
+            continue
+        seen.add(key)
+        out.append(n)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def collect_supply_chain_news(symbol: str, name: str, fund: dict) -> dict:
+    """搜尋組 A：新訂單與商業合作（中文＋英文國際）；搜尋組 B：上中下游供應鏈與概念股。"""
+    code = symbol.split(".")[0]
+    zh_name = name if name != symbol and not name.isascii() else code
+    en = english_name(fund) or symbol
+    q_orders = f'"{zh_name}" {ORDER_TERMS_ZH}'
+    q_orders_en = f'"{en}" {ORDER_TERMS_EN}'
+    q_chain = f'"{zh_name}" {CHAIN_TERMS_ZH}'
+    return {
+        "queries": {"A": q_orders, "A_en": q_orders_en, "B": q_chain},
+        "orders": search_recent_news(q_orders),
+        "orders_en": search_recent_news(q_orders_en, limit=SC_EN_LIMIT, lang="en"),
+        "chain": search_recent_news(q_chain),
+    }
+
+
+def fmt_date(dt: datetime | None) -> str:
+    return "日期不明" if dt is None else pd.Timestamp(dt).tz_convert(TZ).strftime("%Y-%m-%d")
+
+
+def sc_news_lines(items: list[dict], prefix: str) -> str:
+    return "\n".join(f"[{prefix}{i}] {fmt_date(n['published'])}｜{n['source']}｜{n['title']}"
+                      for i, n in enumerate(items, 1)) or f"（近 {SC_DAYS} 天未搜尋到相關新聞）"
+
+
+SUPPLY_CHAIN_SYSTEM = (
+    "你是嚴謹的台股產業供應鏈研究員，只能根據使用者提供的官方資料與新聞標題撰寫報告，全部使用繁體中文（台灣慣用語）。"
+    "絕對禁止捏造新聞中沒有出現的訂單金額、合作廠商、客戶名稱或日期；資料不足時必須如實寫出「新聞未揭露」或「資料不足」。"
+)
+
+
+def build_supply_chain_prompt(name: str, symbol: str, fund: dict, sc: dict) -> str:
+    off = fund.get("official") or {}
+    v = lambda x: "無資料" if x in (None, "") else str(x)  # noqa: E731
+    return f"""請為 {name}（{symbol}）整理「供應鏈全景與新訂單情報」報告。
+
+【官方資料（證交所／櫃買中心／公開資訊觀測站）】
+- 公司全名：{v(off.get('公司全名'))}
+- 官方中文產業別：{v(off.get('產業別'))}
+- 主要經營業務：{v(off.get('主要經營業務'))}
+- Yahoo 產業分類（輔助）：{v(fund.get('sector'))}／{v(fund.get('industry'))}
+
+【搜尋組 A：新訂單與商業合作新聞】（近 {SC_DAYS} 天；編號｜日期｜媒體來源｜標題）
+{sc_news_lines(sc['orders'], 'A')}
+
+【搜尋組 A（英文）：國際合作消息】
+{sc_news_lines(sc['orders_en'], 'E')}
+
+【搜尋組 B：上中下游供應鏈與概念股報導】
+{sc_news_lines(sc['chain'], 'B')}
+
+【嚴格規則】
+1. 訂單與合作表格只能填寫上方新聞標題中明確出現的對象與內容，每列都要在「情報來源與日期」標註新聞編號、媒體與日期（例：A3｜經濟日報｜2026-11-20）。
+2. 新聞標題沒有提到具體金額時，「揭露金額或規模」欄必須填「新聞未揭露具體金額」，嚴禁自行估算、換算或編造任何數字。
+3. 若組 A 沒有與本公司新訂單、合作、擴產直接相關的新聞，表格下方須明確寫出「近 {SC_DAYS} 天未搜尋到新訂單／合作相關新聞」，不可硬湊。
+4. 供應鏈全景圖：新聞中提到的廠商請標註【新聞依據：編號】；依官方主要經營業務與公開產業常識推論的廠商請標註【產業常識，待查證】。
+   上市櫃代號只在你非常確定時填寫，否則寫「代號待查證」；不確定是否為上市櫃公司就不要列出。
+5. 英文新聞請翻譯成繁體中文摘要，並保留英文來源編號。
+
+【輸出格式（三大區塊，依序輸出）】
+## 🤝 近期新訂單、合作案與擴產動態表
+| 合作/下單對象 | 合作或訂單內容 | 揭露金額或規模 | 情報來源與日期 |
+|---|---|---|---|
+
+## 🏭 上中下游供應鏈全景圖
+### ⬆️ 上游（原料、零組件、設備供應商）
+（列出關鍵原料／設備項目，以及相關上市櫃供應商名稱與代號）
+### 🎯 中游／核心（本公司在供應鏈的關鍵角色與競爭優勢）
+### ⬇️ 下游（終端應用、系統組裝廠、國際品牌大客戶）
+（列出主要出貨對象、終端產品應用，以及相關上市櫃客戶名稱與代號）
+
+## ⚡ 供應鏈連動觀察重點
+說明目前哪一個上游瓶頸或下游大客戶（例如 NVIDIA、Apple、CSP 雲端巨頭等）的動向最直接影響這檔股票的未來營收，
+並列出 2～3 個後續應追蹤的指標或事件；每項都要標註依據來源。
+"""
 
 
 def global_prompt_block(inds: list[dict], g_news: list[dict], g_topic: str) -> str:
@@ -1926,10 +2045,11 @@ USER_MANUAL: list[tuple[str, str]] = [
    或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股與配置**，取得 3 套 AI 購買組合。
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
 3. **深度分析**：在自選股清單按「分析」或看板上的「🔎 深入分析此股」，進入 **📈 個股深度分析工作區**。
-4. **看三個分頁**：
+4. **看四個分頁**：
    - 📊 **K 線圖與 AI 買賣點**：技術指標、買賣點、止盈／停損價位與 AI 綜合解讀
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
+   - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
 """),
     ("2️⃣ 如何永久保存自選股與持倉（必讀！）", """
 - 🔒 本系統為保護隱私**不設中央資料庫**，你的自選股、持倉股數、買入均價、可用資金、券商與預算，
@@ -1988,7 +2108,28 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 扇形越寬代表波動越大、不確定性越高；看「觸及壓力／支撐機率」與 **VaR 95%**（最差 5% 情境）評估風險。
 - ⚠️ 模擬以歷史波動外推，無法預測黑天鵝事件，請當作機率參考而非預言。
 """),
-    ("6️⃣ 常見問題排解（FAQ）", """
+    ("6️⃣ 供應鏈全景與新訂單情報", """
+**怎麼用**
+1. 進入 **📈 個股深度分析工作區**，點第 4 個子分頁 **🔗 供應鏈全景與新訂單情報**。
+2. 按 **🔍 掃描供應鏈與最新訂單情報**，系統以中文股名搜尋 Google News **近 60 天**新聞（股名查不到時改用代號）：
+   - **搜尋組 A（新訂單與商業合作）**：`"股名" (訂單 OR 合作 OR 簽約 OR 大單 OR 擴產 OR 客戶)`，取最相關 **8 則**；
+     另以 Yahoo 英文公司名（查無時用股票代號）搜尋英文國際合作消息，取 **4 則**。
+   - **搜尋組 B（上中下游供應鏈與概念股）**：`"股名" (供應鏈 OR 上游 OR 下游 OR 供應商 OR 概念股)`，取最相關 **8 則**。
+3. 新聞標題連同證交所／櫃買中心「官方產業別」與公開資訊觀測站「主要經營業務」交給 Gemini，整理出三大區塊：
+   - 🤝 **近期新訂單、合作案與擴產動態表**：合作/下單對象、合作或訂單內容、揭露金額或規模、情報來源與日期
+   - 🏭 **上中下游供應鏈全景圖**：⬆️ 上游（原料、零組件、設備供應商）／🎯 中游核心角色與競爭優勢／⬇️ 下游（終端應用、組裝廠、品牌大客戶）
+   - ⚡ **供應鏈連動觀察重點**：哪個上游瓶頸或下游大客戶（如 NVIDIA、Apple、CSP 雲端巨頭）最直接影響未來營收
+4. 報告下方列出 **📎 可查證的原始新聞清單**（標題、媒體、日期、原文連結），可點擊核對金額與細節。
+
+**🧾 防幻覺規則**
+- 新聞未提到金額時一律顯示「**新聞未揭露具體金額**」，AI 不可估算或編造數字；近 60 天沒有訂單新聞會如實說明。
+- 新聞提到的廠商標註【新聞依據：編號】；依主要業務與產業常識推論的廠商標註【**產業常識，待查證**】，代號不確定時寫「代號待查證」。
+
+**小提醒**
+- 未設定 Gemini API Key 時仍可掃描並列出原始新聞，但不會產生 AI 報告。
+- 掃描結果保留到當天，換股票或隔天需重新掃描；ETF 沒有單一公司供應鏈，結果僅供參考。
+"""),
+    ("7️⃣ 常見問題排解（FAQ）", """
 - **Q：AI 顯示暫時高負載（503）或無回應？**
   A：系統會自動等待重試，仍失敗就切換備援模型（結果末尾會註明）。稍等幾秒或**重新點擊按鈕**即可。
 - **Q：自選股或持倉不見了？**
@@ -2012,7 +2153,7 @@ MANUAL_TIPS = [
 
 def page_manual() -> None:
     st.title("📖 系統使用手冊與操作指南")
-    st.caption("6 大實戰教學，點選下方分頁切換章節；左側選單可隨時切回其他功能。")
+    st.caption("7 大實戰教學，點選下方分頁切換章節；左側選單可隨時切回其他功能。")
     for col, (head, body) in zip(st.columns(len(MANUAL_TIPS)), MANUAL_TIPS):
         with col.container(border=True):
             st.markdown(f"**{head}**")
@@ -2603,6 +2744,76 @@ def render_ai_block(state_key: str, button_label: str, mode: str, args: dict) ->
             st.markdown(result["text"].replace("$", r"\$"))
 
 
+def render_sc_links(items: list[dict], empty: str, icon: str = "📰") -> None:
+    if not items:
+        st.caption(empty)
+    for i, n in enumerate(items, 1):
+        st.markdown(
+            f"{i}. **[{md_escape(n['title'])}]({n['link']})**  \n"
+            f"<span style='opacity:.6;font-size:13px'>{fmt_date(n['published'])}｜{icon} {md_escape(n['source'])}</span>",
+            unsafe_allow_html=True,
+        )
+
+
+def render_supply_chain(symbol: str, name: str, fund: dict) -> None:
+    """🔗 供應鏈全景與新訂單情報：按鈕觸發雙軌新聞搜尋 → Gemini 結構化萃取 → 原始新聞清單。"""
+    st.subheader("🔗 供應鏈全景與新訂單情報")
+    st.caption(f"按下按鈕後，以中文股名與代號搜尋近 {SC_DAYS} 天 Google News："
+               f"**搜尋組 A** 新訂單與商業合作（中文 {SC_LIMIT} 則＋英文國際 {SC_EN_LIMIT} 則）、"
+               f"**搜尋組 B** 上中下游供應鏈與概念股（{SC_LIMIT} 則），再交由 AI 依官方產業別與主要經營業務整理。")
+    off = fund.get("official") or {}
+    if off.get("產業別") or off.get("主要經營業務"):
+        st.markdown(f"**官方產業別**：{md_escape(off.get('產業別') or '未公開')}  \n"
+                    f"**🏭 主要經營業務**：{md_escape(off.get('主要經營業務') or '未公開')}")
+    if fund.get("quoteType") == "ETF":
+        st.info("這是 ETF，沒有單一公司的訂單與供應鏈；搜尋結果可能以成分股或發行商新聞為主。")
+
+    sc_key = (symbol, pd.Timestamp.now(tz=TZ).strftime("%Y-%m-%d"))
+    if st.button("🔍 掃描供應鏈與最新訂單情報", type="primary", key="btn_supply_chain"):
+        result = {"key": sc_key, "text": None, "error": None}
+        with st.spinner(f"搜尋近 {SC_DAYS} 天訂單合作與供應鏈新聞中…"):
+            result.update(collect_supply_chain_news(symbol, name, fund))
+        if api_key:
+            with st.spinner(f"Gemini（{model}）萃取供應鏈與訂單情報中，約需 20–60 秒…"):
+                try:
+                    result["text"] = call_gemini_with_fallback(
+                        build_supply_chain_prompt(name, symbol, fund, result), SUPPLY_CHAIN_SYSTEM, temperature=0.2)
+                except Exception as e:
+                    result["error"] = str(e)
+        st.session_state["supply_chain"] = result
+
+    sc = st.session_state.get("supply_chain")
+    if not sc or sc["key"] != sc_key:
+        if not api_key:
+            st.info("未設定 Gemini API Key 時仍可掃描並列出原始新聞；填入 Key 後才會產生 AI 結構化供應鏈報告。")
+        return
+
+    if sc["text"]:
+        with st.container(border=True):
+            st.markdown(sc["text"].replace("$", r"\$"))
+        st.caption("⚠️ AI 僅依下方新聞標題與官方資料整理；標註【產業常識，待查證】的廠商與代號請自行核實，"
+                   "訂單金額請以原文及公司公告為準。")
+    elif sc["error"]:
+        st.error(f"AI 萃取失敗：{sc['error']}\n\n下方仍列出原始新聞；可稍後重新點擊按鈕，或在「進階」改選其他模型。")
+    else:
+        st.info("未設定 Gemini API Key，僅列出原始新聞清單。")
+
+    st.divider()
+    st.markdown("#### 📎 可查證的原始新聞清單")
+    col_a, col_b = st.columns(2)
+    with col_a:
+        st.markdown(f"**🤝 搜尋組 A：訂單合作新聞**（{len(sc['orders'])} 則）")
+        st.caption(f"關鍵字：{sc['queries']['A']}")
+        render_sc_links(sc["orders"], f"近 {SC_DAYS} 天未搜尋到訂單合作相關新聞。")
+        st.markdown(f"**🌐 國際英文合作消息**（{len(sc['orders_en'])} 則）")
+        st.caption(f"關鍵字：{sc['queries']['A_en']}")
+        render_sc_links(sc["orders_en"], f"近 {SC_DAYS} 天未搜尋到英文國際合作新聞。", icon="🌐")
+    with col_b:
+        st.markdown(f"**🏭 搜尋組 B：供應鏈報導**（{len(sc['chain'])} 則）")
+        st.caption(f"關鍵字：{sc['queries']['B']}")
+        render_sc_links(sc["chain"], f"近 {SC_DAYS} 天未搜尋到供應鏈相關報導。")
+
+
 def render_exit_plan(symbol: str, lv: dict, holding: dict | None) -> None:
     """🎯 止盈 × 移動停利 × 停損 雙向風控價位，並以持股（或可用現金可買股數）試算淨損益。"""
     price = lv["close"]
@@ -2789,7 +3000,7 @@ def page_stock() -> None:
         render_holding_dashboard(holding, support, resistance, last)
 
     # =====================================================================
-    # 資料蒐集（兩個分頁與 AI 共用）
+    # 資料蒐集（各子分頁與 AI 共用）
     # =====================================================================
     with st.spinner("蒐集最新新聞、事件與產業資料中…"):
         news = collect_news(symbol, name)
@@ -2817,7 +3028,7 @@ def page_stock() -> None:
                    holding=holding_text, levels=levels, global_block=global_block)
 
     # 子分頁開啟狀態會被記住：按下 AI／模擬按鈕重新整理後仍停留在同一分頁，且只渲染目前開啟的分頁
-    t_chart, t_vision, t_sim = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
+    t_chart, t_vision, t_sim, t_chain = st.tabs(STOCK_TABS, key="stock_tab", on_change="rerun")
     if t_chart.open:
         with t_chart:
             # =====================================================================
@@ -3159,6 +3370,10 @@ def page_stock() -> None:
 
             st.caption("⚠️ 蒙地卡羅模擬假設報酬服從常態分配並以歷史波動外推，無法預測黑天鵝事件；"
                        "機率僅代表模型情境，非實際預測。")
+
+    if t_chain.open:
+        with t_chain:
+            render_supply_chain(symbol, name, fund)
 
 
 # =====================================================================
