@@ -2277,16 +2277,26 @@ USER_MANUAL: list[tuple[str, str]] = [
 - **自動暖機**：系統會從開始日再往前多抓約 120 天（≥ 60 個交易日，含春節等長假也足夠）計算 MA20／MA60、RSI、MACD，
   開始日當天就有準確指標，並且**從開始日當天起算第一筆模擬交易**；暖機期只算指標、不交易。
   若股票上市未滿 60 個交易日、開始日還算不出季線，會自動延後到第一個有季線的交易日並提示。
-- 逐日計算本系統趨勢評分（均線排列、月線／季線、RSI、MACD），**只用當天以前的資料**：
-  - 空手且評分 **≥ 買進門檻（預設 55）** → **隔日開盤**以全部本金買進（整股＋零股）
-  - 持有中評分 **≤ 賣出門檻（預設 45）** → 隔日開盤賣出；盤中跌破**停損價**（進場訊號日近 20 日最低 × 0.97）→ 停損出場
+- 逐日計算本系統趨勢評分（均線排列、月線／季線、RSI、MACD），**只用當天以前的資料**，訊號一律收盤後判斷、**隔日開盤成交**。
+  停損價＝進場訊號日近 20 日最低 × 0.97，盤中跌破即以開盤價與停損價較低者出清。
+- **🎮 選擇模擬交易方式**（下拉選單，預設原版）：
+  - **波段全進全出（原版策略）**：空手且評分 **≥ 買進門檻（預設 55）** → 全額買進；評分 **≤ 賣出門檻（預設 45）** 或跌破停損 → 全數出清。
+  - **分批加減碼（50% 試單＋50% 加碼／分批止盈）**：買進訊號 → 先投入 **50% 現金試單**；之後收盤評分仍 ≥ 門檻 → 投入**剩餘現金加碼**（每輪 1 次）；
+    盤中觸及**第一止盈**（與 K 線圖 🎯 第一止盈同算法，取進場訊號日的價位）→ **賣出 50%** 落袋；
+    止盈前評分轉弱、止盈後收盤**跌破 MA5 移動停利**、或任何時候跌破停損 → 全數出清。
+  - **逢低訊號分批買進（長線累積股數）**：本金分 **5 等份**，每當出現**買進訊號**（評分由低於門檻升破門檻）或**回測支撐訊號**
+    （收盤在近 20 日最低價 +3% 內且收紅 K）→ 買進 **1 份（20%）**，兩次買進至少間隔 5 個交易日；
+    中途不因評分轉弱賣出，只有收盤**低於平均成本 25%** 才觸發**極端停損**出清（之後仍可繼續分批買進）；抱到結束日以最後收盤價計算總市值。
 - 買賣都計入所選券商手續費（扣除退傭）與賣出證交稅（股票 0.3%／ETF 0.1%）；本金與門檻可自行調整。
-- 卡片：**本系統策略總報酬率 vs 單純買進持有報酬率**、交易總次數、勝率（扣費後獲利的交易比例）、最大回撤 MDD。
+- 卡片：**本系統策略總報酬率 vs 單純買進持有報酬率**、交易總次數（一輪＝第一次買進到全數出清，並顯示買賣動作筆數）、
+  勝率（扣費後獲利的完整交易比例）、最大回撤 MDD。
 - 日期框下方的 **📅 實際回測演練區間**：顯示實際演練的起訖日期與交易日數（不含暖機期）。
 - 圖表：上方收盤價與 🔺買進／🔻賣出點，下方策略與買進持有的資金成長曲線。
-- 圖表下方 **📜 歷史模擬交易明細表**（點開展開）：每筆交易的買進日期／價格、賣出日期／價格、持有天數（日曆天）、
-  單筆淨報酬率（已扣手續費與證交稅）、淨損益與出場原因（觸發停損／評分轉弱賣出）；
-  期末尚未賣出的部位顯示「持有中（以最新收盤價估算）」，不計入交易次數與勝率。本策略沒有固定止盈價，獲利在評分轉弱時賣出實現。
+- 圖表下方 **📜 歷史模擬交易明細表**（點開展開）：每一筆**交易動作**一列——🔺 全額買進／50% 試單買進／50% 加碼買進／分批買進第 N 份，
+  🔻 部分止盈賣出（50%）／全數出清；並列出日期、成交價格、股數、剩餘持股、平均買進成本（含手續費）、首次買進日期，
+  賣出列另有持有天數（日曆天）、單筆淨報酬率與淨損益（已扣手續費與證交稅）及原因（觸發停損、評分轉弱、跌破 MA5 移動停利、極端停損…）。
+  期末尚未賣出的部位顯示「⏸️ 持有中（以最新收盤價估算）」，不計入交易次數與勝率。
+  原版策略沒有固定止盈價（獲利在評分轉弱時實現）；固定止盈只出現在「分批加減碼」模式。
 - ⚠️ 未計滑價、漲跌停無法成交與除權息（使用未還原股價），過去績效不代表未來。
 """),
     ("6️⃣ 供應鏈全景與新訂單情報", """
@@ -2904,42 +2914,56 @@ def bt_fee(n: int, price: float, rule: dict) -> int:
     return net_fee(lots * 1000 * price, False, rule) + net_fee(odd * price, True, rule)
 
 
-BT_EXIT_REASON = {"觸及停損": "觸發停損（盤中跌破進場訊號日近 20 日最低 × 0.97）",
-                  "評分轉弱": "評分轉弱賣出（趨勢評分 ≤ 賣出門檻，隔日開盤賣出）"}
+BT_MODE_RULES = {
+    bt.MODE_SWING: "評分 ≥ 買進門檻 → 隔日開盤**全額買進**；評分 ≤ 賣出門檻 → 隔日開盤**全數出清**；"
+                   "盤中跌破停損價（進場訊號日近 20 日最低 × 0.97）→ 停損出清。",
+    bt.MODE_SCALE: "評分 ≥ 買進門檻 → 隔日開盤投入 **50% 現金試單**；之後收盤評分仍 ≥ 門檻 → 隔日投入**剩餘現金加碼**；"
+                   "盤中觸及**第一止盈**（進場訊號日的系統第一止盈價）→ **賣出 50%** 落袋；"
+                   "止盈前評分 ≤ 賣出門檻、止盈後收盤**跌破 MA5 移動停利**、或任何時候跌破停損價 → 全數出清。",
+    bt.MODE_ACCUM: f"本金分 **{bt.ACCUM_UNITS} 等份**；每當出現**買進訊號**（評分升破門檻）或**回測支撐訊號**"
+                   f"（收盤在近 20 日低點 +3% 內且收紅 K）→ 隔日開盤**買進 1 份（20%）**，兩次至少間隔 {bt.ACCUM_GAP} 個交易日；"
+                   f"中途不因評分轉弱賣出，只有收盤低於平均成本 {bt.EXTREME_STOP:.0%} 才**極端停損**出清；抱到結束日計算總市值。",
+}
 
 
 def render_trade_log(r: dict) -> None:
-    """📜 歷史模擬交易明細表：每筆完整交易＋期末尚未賣出的部位。"""
-    fmt = lambda t: pd.Timestamp(t).strftime("%Y-%m-%d")  # noqa: E731
-    rows = [{
-        "買進日期": fmt(t["進場日"]), "買進價格": round(t["進場價"], 2),
-        "賣出日期": fmt(t["出場日"]), "賣出價格": round(t["出場價"], 2),
-        "持有天數": (pd.Timestamp(t["出場日"]) - pd.Timestamp(t["進場日"])).days,
-        "單筆淨報酬率(%)": round(t["報酬率%"], 2), "淨損益(元)": round(t["pnl"]),
-        "出場原因": BT_EXIT_REASON.get(t["出場原因"], t["出場原因"]),
-    } for t in r["trades"]]
+    """📜 歷史模擬交易明細表：每一筆買賣動作（全額買進、試單、加碼、部分止盈、全數出清…）＋期末持有中部位。"""
+    fmt = lambda t: pd.Timestamp(t).strftime("%Y-%m-%d") if t is not None else ""  # noqa: E731
+    rows = []
+    for x in r["actions"]:
+        sell = x["side"] == "sell"
+        rows.append({
+            "交易動作": ("🔻 " if sell else "🔺 ") + x["action"], "日期": fmt(x["date"]),
+            "成交價格": round(x["price"], 2), "股數": x["qty"], "剩餘持股": x["after"],
+            "平均買進成本": round(x["avg"], 2), "首次買進日期": fmt(x["first"]),
+            "持有天數": (pd.Timestamp(x["date"]) - pd.Timestamp(x["first"])).days if sell else None,
+            "單筆淨報酬率(%)": round(x["ret"], 2) if sell else None,
+            "淨損益(元)": round(x["pnl"]) if sell else None, "原因": x["reason"],
+        })
     if ot := r.get("open_trade"):
         rows.append({
-            "買進日期": fmt(ot["進場日"]), "買進價格": round(ot["進場價"], 2),
-            "賣出日期": "持有中（以最新收盤價估算）", "賣出價格": round(ot["估算價"], 2),
+            "交易動作": "⏸️ 持有中（以最新收盤價估算）", "日期": fmt(ot["估算日"]),
+            "成交價格": round(ot["估算價"], 2), "股數": ot["股數"], "剩餘持股": ot["股數"],
+            "平均買進成本": round(ot["avg"], 2), "首次買進日期": fmt(ot["進場日"]),
             "持有天數": (pd.Timestamp(ot["估算日"]) - pd.Timestamp(ot["進場日"])).days,
             "單筆淨報酬率(%)": round(ot["報酬率%"], 2), "淨損益(元)": round(ot["pnl"]),
-            "出場原因": "尚未出場（估算已預扣賣出手續費與證交稅）",
+            "原因": "尚未出場（估算已預扣賣出手續費與證交稅）",
         })
-    label = f"📜 歷史模擬交易明細表（{r['n_trades']} 筆已完成交易" + ("＋1 筆持有中）" if r.get("open_trade") else "）")
+    n_act = len(r["actions"])
+    label = f"📜 歷史模擬交易明細表（{n_act} 筆買賣動作、{r['n_trades']} 輪完整交易" + ("＋持有中）" if ot else "）")
     with st.expander(label):
         if not rows:
-            st.caption("回測期間評分從未達到買進門檻，沒有任何交易。")
+            st.caption("回測期間沒有出現符合規則的買進訊號，沒有任何交易。")
             return
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
-            "買進價格": st.column_config.NumberColumn(format="%.2f"),
-            "賣出價格": st.column_config.NumberColumn(format="%.2f"),
-            "持有天數": st.column_config.NumberColumn(format="%d 天"),
-            "單筆淨報酬率(%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            "成交價格": st.column_config.NumberColumn(format="%.2f"),
+            "平均買進成本": st.column_config.NumberColumn(format="%.2f", help="每股平均成本（含買進手續費）"),
+            "持有天數": st.column_config.NumberColumn(format="%d 天", help="首次買進日到本次賣出日的日曆天"),
+            "單筆淨報酬率(%)": st.column_config.NumberColumn(format="%+.2f%%", help="本次賣出股數相對其平均成本，已扣手續費與證交稅"),
             "淨損益(元)": st.column_config.NumberColumn(format="%+d"),
         })
-        st.caption("持有天數為日曆天（買進日到賣出日）；單筆淨報酬率已扣除買賣手續費（含退傭）與賣出證交稅。"
-                   "本策略沒有固定止盈價，獲利是在評分轉弱時賣出實現；持有中部位不計入交易次數與勝率。")
+        st.caption("🔺 買進、🔻 賣出。賣出列的報酬率與損益以「平均買進成本（含買進手續費）」計算，並扣除賣出手續費（含退傭）與證交稅；"
+                   "一輪完整交易 = 從第一次買進到全數出清，交易總次數與勝率以此計算，持有中部位不計入。")
 
 
 def render_backtest(symbol: str, name: str) -> None:
@@ -2952,10 +2976,11 @@ def render_backtest(symbol: str, name: str) -> None:
                           help=f"最早可選 {BT_MAX_YEARS} 年前。系統會自動往前多抓約 {BT_WARMUP_DAYS} 天（≥ 60 個交易日）"
                                "計算均線暖機，讓開始日當天就有準確的 MA20／MA60／RSI／MACD。")
     end = d2.date_input("結束演練日期", value=today, min_value=earliest, max_value=today, key="bt_end")
+    mode = st.selectbox("🎮 選擇模擬交易方式", bt.MODES, index=0, key="bt_mode",
+                        help="三種方式共用同一套趨勢評分、停損價、手續費與證交稅計算，只差在買賣的資金分配與出場方式。")
     period_box = st.empty()  # 📅 實際回測演練區間（算完後填入）
-    st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測所選期間的日線：評分 ≥ 買進門檻 → 隔日開盤全額買進；"
-               "評分 ≤ 賣出門檻 → 隔日開盤賣出；盤中跌破停損價（進場訊號日近 20 日最低 × 0.97）→ 停損出場。"
-               "買賣皆計入所選券商手續費（含退傭）、賣出證交稅（股票 0.3%／ETF 0.1%）。")
+    st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測所選期間的日線，訊號皆於收盤後判斷、隔日開盤成交。"
+               f"**{mode}**：{BT_MODE_RULES[mode]}買賣皆計入所選券商手續費（含退傭）、賣出證交稅（股票 0.3%／ETF 0.1%）。")
     c1, c2, c3 = st.columns(3)
     capital = c1.number_input("模擬本金（元）", min_value=10_000, max_value=100_000_000, value=1_000_000,
                               step=100_000, key="bt_capital")
@@ -2984,7 +3009,10 @@ def render_backtest(symbol: str, name: str) -> None:
     def sell_fn(n: int, price: float) -> int:
         return _round(n * price) - bt_fee(n, price, rule) - _floor(n * price * tax)
 
-    r = bt.run_backtest(full, scores, stops, capital, buy_fn, sell_fn, buy_th, sell_th)
+    def target_fn(day) -> float | None:  # 第一止盈價（與 K 線圖的 🎯 第一止盈相同算法，只用訊號日以前的資料）
+        return (risk_levels(full.loc[:day]) or {}).get("t1")
+
+    r = bt.run_backtest(full, scores, stops, capital, buy_fn, sell_fn, buy_th, sell_th, mode=mode, target_fn=target_fn)
     if not r["bh_feasible"]:
         st.warning("模擬本金不足以買進 1 股，請提高本金。")
         return
@@ -2997,10 +3025,12 @@ def render_backtest(symbol: str, name: str) -> None:
     st.caption("｜".join(notes) + f"｜券商：{rule['label']}")
     diff = r["total_return"] - r["bh_return"]
     k1, k2, k3, k4, k5 = st.columns(5, border=True)
-    k1.metric("本系統策略總報酬率", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有",
+    k1.metric(f"本系統策略總報酬率（{mode.split('（')[0]}）", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有",
               delta_color="inverse")
     k2.metric("單純買進持有報酬率", f"{r['bh_return']:+.2f}%")
-    k3.metric("交易總次數", f"{r['n_trades']} 次", "期末仍持有中" if r["open_position"] else None, delta_color="off")
+    k3.metric("交易總次數", f"{r['n_trades']} 次",
+              f"買賣動作 {len(r['actions'])} 筆" + ("｜期末持有中" if r["open_position"] else ""), delta_color="off",
+              help="一輪完整交易 = 從第一次買進到全數出清")
     k4.metric("勝率", f"{r['win_rate']:.1f}%" if r["win_rate"] is not None else "—",
               help="已完成交易中，扣除手續費與證交稅後獲利的比例")
     k5.metric("最大回撤 MDD", f"{r['mdd']:.2f}%", f"買進持有 {r['bh_mdd']:.2f}%", delta_color="off")
@@ -3012,6 +3042,7 @@ def render_backtest(symbol: str, name: str) -> None:
     buys = [m for m in r["marks"] if m["side"] == "buy"]
     sells = [m for m in r["marks"] if m["side"] == "sell"]
     fig.add_trace(go.Scatter(x=[m["date"] for m in buys], y=[m["price"] for m in buys], mode="markers", name="買進",
+                             text=[m["reason"] for m in buys], hovertemplate="%{x|%Y-%m-%d} %{text}<br>%{y:,.2f}",
                              marker=dict(symbol="triangle-up", size=11, color=UP_COLOR)), row=1, col=1)
     fig.add_trace(go.Scatter(x=[m["date"] for m in sells], y=[m["price"] for m in sells], mode="markers", name="賣出",
                              text=[m["reason"] for m in sells], hovertemplate="%{x|%Y-%m-%d} %{text}<br>%{y:,.2f}",
