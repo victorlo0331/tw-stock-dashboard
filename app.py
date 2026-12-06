@@ -2198,7 +2198,7 @@ USER_MANUAL: list[tuple[str, str]] = [
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
-   - ⏳ **歷史策略回測驗證**：用本系統評分規則回測自訂起訖日期（預設近 2 年、最早 5 年前），對比買進持有（詳見第 5️⃣ 節）
+   - ⏳ **歷史策略回測驗證**：5 大交易策略在自訂起訖日期（預設近 2 年、最早 5 年前）自動 PK，選出冠軍並解析股性（詳見第 5️⃣ 節）
 
 **🟢 盤中 30 秒自動更新**：首頁與個股工作區頂部有「🟢 開啟盤中 30 秒自動更新」開關。開啟後每 30 秒只局部刷新
 即時報價、籌碼雷達與持倉損益（證交所 MIS 即時成交價），其他區塊與 AI 報告不會重新載入或閃爍；
@@ -2279,7 +2279,23 @@ USER_MANUAL: list[tuple[str, str]] = [
   若股票上市未滿 60 個交易日、開始日還算不出季線，會自動延後到第一個有季線的交易日並提示。
 - 逐日計算本系統趨勢評分（均線排列、月線／季線、RSI、MACD），**只用當天以前的資料**，訊號一律收盤後判斷、**隔日開盤成交**。
   停損價＝進場訊號日近 20 日最低 × 0.97，盤中跌破即以開盤價與停損價較低者出清。
-- **🎮 選擇模擬交易方式**（下拉選單，預設原版）：
+- **🏆 5 大交易策略自動 PK 擂台**：同一期間、同一本金同時回測 5 套策略，全部計入手續費（含退傭）與證交稅，
+  訊號收盤後判斷、隔日開盤成交，盤中停損／止盈以觸價計算（同一天同時觸及時保守假設先停損）：
+  - **① 多因子波段策略（原版）**：本系統趨勢評分進出場（下方「🎮 策略 ① 的模擬交易方式」可切換 3 種資金分配方式，見下）。
+  - **② 月線趨勢＋8% 移動停利**：收盤站上 MA20 且 MA20 較前一日上揚買進；收盤自持有期間最高收盤回落超過 8% 或跌破 MA20 出場；盤中跌破進場價 −7% 硬停損。
+  - **③ RSI 超跌低接＋反彈止盈**：RSI(14) < 30 且最低價觸及布林下軌（MA20 − 2σ）買進；收盤觸及布林上軌或盤中 +12% 止盈；−8% 硬停損。
+  - **④ 帶量突破 20 日新高**：收盤創近 20 日收盤新高且成交量 > 前 5 日均量 1.5 倍買進；+15% 止盈、−5% 停損，或收盤跌破 MA10 出場。
+  - **⑤ 買進持有（基準）**：第一天開盤全額買進持有到最後一天。
+- **🏆 策略績效自動 PK 排行榜**：依總報酬率排序，列出總報酬率、交易次數、勝率、最大回撤 MDD、
+  **平均賺賠比**（平均獲利交易報酬率 ÷ |平均虧損交易報酬率|）。
+- **冠軍選擇規則**：在最大回撤**不比買進持有更深**（容許 2 個百分點）的策略中取總報酬率最高；都不符合時改取「總報酬率 ÷ |MDD|」最高者。
+  買進持有也可能是冠軍，此時會另外列出報酬回撤比最佳的主動策略供參考。
+- **📊 為什麼推薦這套冠軍策略？**（全部由回測數字自動產生，不經 AI）：
+  ① 績效與風控數據（報酬、超越買進持有幾個百分點、MDD 對比）；② 股性診斷（年化波動率、順勢策略 vs 逆勢低接的報酬、
+  平均賺賠比 → 判定「大波段趨勢股」或「區間箱型震盪股」）；③ 進出場紀律（買進持有最大跌段期間，策略的持股天數比例、資產變動與出場日）；
+  ④ 策略失效情境與「歷史回測不代表未來績效」警語。
+- **🔍 查看任意策略**：下拉選單（預設冠軍）切換 5 套策略各自的績效卡片、資金成長曲線與完整交易明細。
+- **🎮 策略 ① 的模擬交易方式**（下拉選單，預設原版，只影響策略 ①）：
   - **波段全進全出（原版策略）**：空手且評分 **≥ 買進門檻（預設 55）** → 全額買進；評分 **≤ 賣出門檻（預設 45）** 或跌破停損 → 全數出清。
   - **分批加減碼（50% 試單＋50% 加碼／分批止盈）**：買進訊號 → 先投入 **50% 現金試單**；之後收盤評分仍 ≥ 門檻 → 投入**剩餘現金加碼**（每輪 1 次）；
     盤中觸及**第一止盈**（與 K 線圖 🎯 第一止盈同算法，取進場訊號日的價位）→ **賣出 50%** 落袋；
@@ -2966,6 +2982,115 @@ def render_trade_log(r: dict) -> None:
                    "一輪完整交易 = 從第一次買進到全數出清，交易總次數與勝率以此計算，持有中部位不計入。")
 
 
+def render_pk_board(results: dict[str, dict], champ: str, mode: str) -> None:
+    """🏆 策略績效自動 PK 排行榜（依總報酬率排序）。"""
+    st.markdown("#### 🏆 策略績效自動 PK 排行榜")
+    rows = []
+    for k, r in sorted(results.items(), key=lambda kv: kv[1]["total_return"], reverse=True):
+        rows.append({
+            "名次": "🏆" if k == champ else "",
+            "策略名稱": k + (f"｜{mode.split('（')[0]}" if k == bt.S1 else ""),
+            "總報酬率(%)": round(r["total_return"], 2),
+            "交易次數": r["n_trades"],
+            "勝率(%)": round(r["win_rate"], 1) if r["win_rate"] is not None else None,
+            "最大回撤MDD(%)": round(r["mdd"], 2),
+            "平均賺賠比": round(r["payoff"], 2) if r["payoff"] is not None else None,
+            "期末持有": "是" if r["open_position"] else "",
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
+        "總報酬率(%)": st.column_config.NumberColumn(format="%+.2f%%"),
+        "勝率(%)": st.column_config.NumberColumn(format="%.1f%%"),
+        "最大回撤MDD(%)": st.column_config.NumberColumn(format="%.2f%%"),
+        "平均賺賠比": st.column_config.NumberColumn(format="%.2f",
+                                                help="平均獲利交易報酬率 ÷ |平均虧損交易報酬率|；沒有虧損或沒有獲利交易時顯示空白"),
+    })
+    st.caption("交易次數、勝率與賺賠比只計算「買進到全數出清」的完整交易；買進持有期末仍持有，不計入。"
+               "空白代表沒有足夠的完整交易可計算。")
+
+
+def _pct(v: float) -> str:
+    return f"{v:+.2f}%"
+
+
+def render_champion_card(results: dict[str, dict], champ: str, champ_rule: str, close: pd.Series) -> None:
+    """📊 為什麼推薦這套冠軍策略？4 項實證依據（全部由回測數字自動產生，不經 AI）。"""
+    c, bh = results[champ], results[bt.S5]
+    active = {k: r for k, r in results.items() if k != bt.S5}
+    best_active = max(active, key=lambda k: active[k]["total_return"] / max(abs(active[k]["mdd"]), 0.01))
+    ref = champ if champ != bt.S5 else best_active  # 用來說明股性與進出場紀律的主動策略
+    rr = results[ref]
+
+    # ① 績效與風控
+    if champ != bt.S5:
+        gap = c["total_return"] - bh["total_return"]
+        p1 = (f"《{champ}》在選定期間創造 **{_pct(c['total_return'])}** 報酬，"
+              f"{'超越' if gap >= 0 else '落後'}單純買進持有的 **{_pct(bh['total_return'])}** 達 **{abs(gap):.2f} 個百分點**，"
+              f"且將最大回撤（MDD）控制在 **{c['mdd']:.2f}%**，{'優於' if c['mdd'] >= bh['mdd'] else '略深於'}買進持有的 "
+              f"**{bh['mdd']:.2f}%**。共 {c['n_trades']} 筆完整交易"
+              + (f"、勝率 {c['win_rate']:.1f}%" if c["win_rate"] is not None else "")
+              + (f"、平均賺賠比 {c['payoff']:.2f}" if c["payoff"] is not None else "") + "。")
+    else:
+        p1 = (f"這段期間**單純買進持有**創造 **{_pct(bh['total_return'])}**，是 5 套策略中的冠軍，"
+              f"沒有任何主動策略能在回撤不更深的前提下贏過它（最大回撤 **{bh['mdd']:.2f}%**）。"
+              f"若你無法承受這麼深的回撤，報酬回撤比最佳的主動策略是《{best_active}》："
+              f"報酬 **{_pct(rr['total_return'])}**、最大回撤 **{rr['mdd']:.2f}%**"
+              f"（少承受 {abs(bh['mdd'] - rr['mdd']):.2f} 個百分點的回撤，但報酬少 {bh['total_return'] - rr['total_return']:.2f} 個百分點）。")
+
+    # ② 股性診斷：年化波動率、順勢 vs 逆勢策略表現、平均賺賠比
+    ret = close.pct_change().dropna()
+    vol = float(ret.std() * np.sqrt(252) * 100) if len(ret) > 1 else 0.0
+    trend_best = max(bt.TREND_FAMILY, key=lambda k: results[k]["total_return"])
+    rev = results[bt.S3]
+    is_trend = results[trend_best]["total_return"] > rev["total_return"]
+    vol_word = "高波動" if vol >= 45 else "中等波動" if vol >= 25 else "低波動"
+    payoff = rr["payoff"]
+    p2 = (f"期間年化波動率 **{vol:.1f}%**（{vol_word}）。"
+          f"順勢策略最佳的《{trend_best}》報酬 **{_pct(results[trend_best]['total_return'])}**，"
+          f"逆勢低接的《{bt.S3}》報酬 **{_pct(rev['total_return'])}**"
+          + (f"；《{ref}》平均賺賠比 **{payoff:.2f}**" if payoff is not None else "") + "。")
+    if is_trend:
+        p2 += (" → 判定為 **「大波段趨勢股」**：順勢追蹤的報酬勝過逆勢低接"
+               + ("，且「大賺小賠」（賺賠比 > 1.5）" if payoff and payoff > 1.5 else "")
+               + "，適合**順勢進場、用停利線抱住波段**，不宜太早獲利了結。")
+    else:
+        p2 += (" → 判定為 **「區間箱型震盪股」**：逆勢低接的表現優於順勢追價，股價常在區間內來回，"
+               "適合**超跌低接、反彈到上緣分批出場**，追高突破容易買在箱頂。")
+
+    # ③ 進出場紀律：買進持有最大回撤段 vs 參考策略在該段的持股與資產變化
+    peak, trough, depth = bt.worst_drawdown(bh["equity"])
+    if trough > peak:
+        held = rr["held"].loc[peak:trough]
+        exposure = float((held > 0).mean() * 100)
+        chg = float((rr["equity"].loc[trough] / rr["equity"].loc[peak] - 1) * 100)
+        exits = [x for x in rr["actions"] if x["side"] == "sell" and peak <= x["date"] <= trough]
+        p3 = (f"{'買進持有不設任何出場條件，' if champ == bt.S5 else '買進持有'}在 **{peak:%Y-%m-%d} ～ {trough:%Y-%m-%d}**"
+              f"遭遇最大跌段 **{depth:.2f}%**。"
+              f"《{ref}》在這段期間只有 **{exposure:.0f}%** 的交易日持股，同期資產變動 **{_pct(chg)}**")
+        if exits:
+            x = exits[0]
+            p3 += f"，並在 **{x['date']:%Y-%m-%d}** 以「{x['reason']}」{x['action']}，提早離開主跌段。"
+        elif exposure < 30:
+            p3 += "，主跌段開始前就已空手，因此避開了大部分跌幅。"
+        else:
+            p3 += "，這段期間沒有觸發出場，承受了部分跌幅——這是此策略需要留意的弱點。"
+    else:
+        p3 = "選定期間買進持有沒有明顯回撤段，策略的進出場紀律在這段期間沒有發揮空間。"
+
+    # ④ 失效情境與警語
+    p4 = (f"{bt.STRATEGY_RISKS[champ]}"
+          + (f" 參考的主動策略《{ref}》則要留意：{bt.STRATEGY_RISKS[ref]}" if ref != champ else "")
+          + " ⚠️ **歷史回測不代表未來績效**：股性會隨產業循環、籌碼與總經環境改變，建議換不同期間重跑確認，"
+            "並搭配個股基本面與第一手籌碼判斷。")
+
+    with st.container(border=True):
+        st.markdown(f"#### 📊 為什麼推薦這套冠軍策略？（實證依據與股性診斷）\n"
+                    f"🏆 **冠軍：{champ}**　<span style='opacity:.6;font-size:13px'>選擇規則：{champ_rule}</span>",
+                    unsafe_allow_html=True)
+        for head, body in (("① 績效與風控數據依據", p1), ("② 該股波動特性（股性）診斷", p2),
+                           ("③ 進出場紀律優勢", p3), ("④ 策略失效與風險提醒", p4)):
+            st.markdown(f"**{head}**　{body}")
+
+
 def render_backtest(symbol: str, name: str) -> None:
     st.subheader("⏳ 歷史策略回測驗證")
     today = pd.Timestamp.now(tz=TZ).date()
@@ -2976,16 +3101,18 @@ def render_backtest(symbol: str, name: str) -> None:
                           help=f"最早可選 {BT_MAX_YEARS} 年前。系統會自動往前多抓約 {BT_WARMUP_DAYS} 天（≥ 60 個交易日）"
                                "計算均線暖機，讓開始日當天就有準確的 MA20／MA60／RSI／MACD。")
     end = d2.date_input("結束演練日期", value=today, min_value=earliest, max_value=today, key="bt_end")
-    mode = st.selectbox("🎮 選擇模擬交易方式", bt.MODES, index=0, key="bt_mode",
-                        help="三種方式共用同一套趨勢評分、停損價、手續費與證交稅計算，只差在買賣的資金分配與出場方式。")
+    mode = st.selectbox("🎮 策略 ① 多因子波段的模擬交易方式", bt.MODES, index=0, key="bt_mode",
+                        help="只影響 PK 擂台中的策略 ①：三種方式共用同一套趨勢評分、停損價、手續費與證交稅，"
+                             "只差在買賣的資金分配與出場方式。策略 ②～⑤ 固定全額進出。")
     period_box = st.empty()  # 📅 實際回測演練區間（算完後填入）
-    st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測所選期間的日線，訊號皆於收盤後判斷、隔日開盤成交。"
-               f"**{mode}**：{BT_MODE_RULES[mode]}買賣皆計入所選券商手續費（含退傭）、賣出證交稅（股票 0.3%／ETF 0.1%）。")
+    st.caption("在所選期間同時回測 5 套策略（訊號皆於收盤後判斷、隔日開盤成交；盤中停損／止盈以觸價計算），"
+               "買賣皆計入所選券商手續費（含退傭）與賣出證交稅（股票 0.3%／ETF 0.1%）。"
+               f"策略 ① 目前採用「**{mode}**」：{BT_MODE_RULES[mode]}")
     c1, c2, c3 = st.columns(3)
     capital = c1.number_input("模擬本金（元）", min_value=10_000, max_value=100_000_000, value=1_000_000,
                               step=100_000, key="bt_capital")
-    buy_th = c2.slider("買進門檻（評分 ≥）", 50, 85, BT_BUY_TH, key="bt_buy")
-    sell_th = c3.slider("賣出門檻（評分 ≤）", 15, 50, BT_SELL_TH, key="bt_sell")
+    buy_th = c2.slider("策略 ① 買進門檻（評分 ≥）", 50, 85, BT_BUY_TH, key="bt_buy")
+    sell_th = c3.slider("策略 ① 賣出門檻（評分 ≤）", 15, 50, BT_SELL_TH, key="bt_sell")
 
     if start >= end:
         st.warning("開始演練日期必須早於結束演練日期。")
@@ -3012,21 +3139,35 @@ def render_backtest(symbol: str, name: str) -> None:
     def target_fn(day) -> float | None:  # 第一止盈價（與 K 線圖的 🎯 第一止盈相同算法，只用訊號日以前的資料）
         return (risk_levels(full.loc[:day]) or {}).get("t1")
 
-    r = bt.run_backtest(full, scores, stops, capital, buy_fn, sell_fn, buy_th, sell_th, mode=mode, target_fn=target_fn)
-    if not r["bh_feasible"]:
+    with st.spinner("5 套策略 PK 運算中…"):
+        rule_df = bt.add_rule_indicators(full)
+        results = {k: bt.run_strategy(k, rule_df, scores, stops, capital, buy_fn, sell_fn, buy_th, sell_th,
+                                      mode=mode, target_fn=target_fn) for k in bt.STRATEGIES}
+    r0 = results[bt.S5]
+    if not r0["bh_feasible"]:
         st.warning("模擬本金不足以買進 1 股，請提高本金。")
         return
 
-    period_box.info(f"📅 **實際回測演練區間：{r['start']:%Y-%m-%d} 至 {r['end']:%Y-%m-%d}**"
-                    f"（共計 {len(r['equity'])} 個交易日）")
-    notes = [f"開始日前另抓 {(r['start'] - full.index[0]).days} 天（{full.index.get_loc(r['start'])} 個交易日）只用於均線暖機、不交易"]
-    if r["start"].date() > start + timedelta(days=7):
-        notes.append(f"⚠️ 所選開始日 {start} 尚無足夠歷史計算季線（上市未滿 60 個交易日），實際從 {r['start']:%Y-%m-%d} 起算")
+    period_box.info(f"📅 **實際回測演練區間：{r0['start']:%Y-%m-%d} 至 {r0['end']:%Y-%m-%d}**"
+                    f"（共計 {len(r0['equity'])} 個交易日）")
+    notes = [f"開始日前另抓 {(r0['start'] - full.index[0]).days} 天（{full.index.get_loc(r0['start'])} 個交易日）只用於均線暖機、不交易"]
+    if r0["start"].date() > start + timedelta(days=7):
+        notes.append(f"⚠️ 所選開始日 {start} 尚無足夠歷史計算季線（上市未滿 60 個交易日），實際從 {r0['start']:%Y-%m-%d} 起算")
     st.caption("｜".join(notes) + f"｜券商：{rule['label']}")
+
+    champ, champ_rule = bt.pick_champion(results)
+    render_pk_board(results, champ, mode)
+    render_champion_card(results, champ, champ_rule, full.loc[r0["equity"].index, "Close"])
+
+    st.divider()
+    st.markdown("#### 🔍 查看任意策略的資金曲線與交易明細")
+    pick = st.selectbox("選擇策略", bt.STRATEGIES, index=bt.STRATEGIES.index(champ), key=f"bt_view_{champ}",
+                        format_func=lambda k: f"{k}{'　🏆 冠軍' if k == champ else ''}")
+    r = results[pick]
+    st.caption(f"**{pick}**：{bt.STRATEGY_RULES[pick]}" + (f"（交易方式：{mode}）" if pick == bt.S1 else ""))
     diff = r["total_return"] - r["bh_return"]
     k1, k2, k3, k4, k5 = st.columns(5, border=True)
-    k1.metric(f"本系統策略總報酬率（{mode.split('（')[0]}）", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有",
-              delta_color="inverse")
+    k1.metric("策略總報酬率", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有", delta_color="inverse")
     k2.metric("單純買進持有報酬率", f"{r['bh_return']:+.2f}%")
     k3.metric("交易總次數", f"{r['n_trades']} 次",
               f"買賣動作 {len(r['actions'])} 筆" + ("｜期末持有中" if r["open_position"] else ""), delta_color="off",
@@ -3047,7 +3188,7 @@ def render_backtest(symbol: str, name: str) -> None:
     fig.add_trace(go.Scatter(x=[m["date"] for m in sells], y=[m["price"] for m in sells], mode="markers", name="賣出",
                              text=[m["reason"] for m in sells], hovertemplate="%{x|%Y-%m-%d} %{text}<br>%{y:,.2f}",
                              marker=dict(symbol="triangle-down", size=11, color=DOWN_COLOR)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=r["equity"].index, y=r["equity"], name="本系統策略",
+    fig.add_trace(go.Scatter(x=r["equity"].index, y=r["equity"], name=r["name"].split("（")[0],
                              line=dict(color="#1565c0", width=2)), row=2, col=1)
     fig.add_trace(go.Scatter(x=r["bh_equity"].index, y=r["bh_equity"], name="買進持有",
                              line=dict(color="#9e9e9e", width=1.5, dash="dot")), row=2, col=1)
