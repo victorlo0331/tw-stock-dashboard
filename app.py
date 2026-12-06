@@ -71,8 +71,9 @@ PAGE_BUDGET = "💰 預算智慧選股與配置"
 PAGE_BOARD = "⭐ 我的自選股總覽看板"
 PAGE_STOCK = "📈 個股深度分析工作區"
 PAGE_MANUAL = "📖 系統使用手冊"
-PAGES = [PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK, PAGE_MANUAL]
-PAGE_PARAM = {PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock",
+PAGE_HOME = "🏠 個人投資戰情室首頁"
+PAGES = [PAGE_HOME, PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK, PAGE_MANUAL]
+PAGE_PARAM = {PAGE_HOME: "home", PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock",
               PAGE_MANUAL: "manual"}
 DEFAULT_BUDGET = 10_000
 STOCK_TABS = ["📊 K 線圖與 AI 買賣點", "🔭 產業願景與未來性", "🎲 未來走勢千次模擬與劇本", "🔗 供應鏈全景與新訂單情報"]
@@ -1281,9 +1282,9 @@ def init_watchlist() -> None:
     if "symbol_input" not in st.session_state:
         start = normalize_symbol(st.query_params.get("s", ""))
         st.session_state.symbol_input = start or (st.session_state.watchlist or ["2330.TW"])[0]
-    if "nav_page" not in st.session_state:  # 網址 ?p=scan|board|stock 還原上次所在頁面
+    if "nav_page" not in st.session_state:  # 網址 ?p=home|scan|plan|board|stock|manual 還原上次所在頁面；預設首頁
         by_param = {v: k for k, v in PAGE_PARAM.items()}
-        st.session_state.nav_page = by_param.get(st.query_params.get("p", ""), PAGE_BOARD)
+        st.session_state.nav_page = by_param.get(st.query_params.get("p", ""), PAGE_HOME)
 
 
 # 瀏覽器 localStorage 備份：網址參數消失（從 Streamlit Cloud 主頁進入、重新部署、休眠喚醒）時也能還原清單。
@@ -2041,6 +2042,13 @@ init_watchlist()
 # =====================================================================
 USER_MANUAL: list[tuple[str, str]] = [
     ("1️⃣ 快速上手 4 步驟", """
+**🏠 首頁：個人投資戰情室**（打開網站預設進入，左側選單第 1 項）
+- 💼 **帳面資產總覽**：總投入成本、目前總市值、預估淨損益（依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、可用現金餘額。
+- 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
+  預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
+  未公告顯示「待公告」，日期已過標註「（已過）」。
+- 📢 **持股近期重大資訊**：每檔最新 3 則（證交所當日重大訊息優先，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
+
 1. **找標的**：左側「🧭 功能導航選單」選 **🔍 全市場 Top 10 潛力股雷達**（全市場海選技術面最強的 10 檔），
    或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股與配置**，取得 3 套 AI 購買組合。
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
@@ -2285,6 +2293,208 @@ elif "cash" in st.query_params:
 st.query_params["budget"] = str(st.session_state.budget)
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
+
+# =====================================================================
+# 頁面：🏠 個人投資戰情室首頁（極簡：資產卡片／股息股東會／重大資訊）
+# =====================================================================
+TWSE_DIVIDEND = "https://openapi.twse.com.tw/v1/opendata/t187ap45_L"   # 上市公司股利分派情形
+TWSE_MEETING = "https://openapi.twse.com.tw/v1/opendata/t187ap41_L"    # 上市公司股東會日期
+TWSE_MATERIAL = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"   # 上市公司每日重大訊息
+CASH_DIV_FIELDS = ("股東配發-盈餘分配之現金股利(元/股)", "股東配發-法定盈餘公積發放之現金(元/股)",
+                   "股東配發-資本公積發放之現金(元/股)")
+
+
+def _twse_rows(url: str) -> list[dict]:
+    """證交所 OpenAPI（沿用 market_scan 的 SSL 處理：一般驗證 → 寬鬆旗標 → verify=False）。"""
+    return ms._get_json(url)
+
+
+def _roc_text(s) -> str | None:
+    d = ms.roc_to_date(str(s or "").strip())
+    return d.isoformat() if d else None
+
+
+@st.cache_data(ttl=21600, max_entries=1, show_spinner=False)
+def load_twse_dividends() -> dict[str, dict]:
+    """t187ap45_L：每檔取最新一期（股利年度＋董事會決議日最新）的每股現金股利與股東會日期。"""
+    out: dict[str, dict] = {}
+    for r in _twse_rows(TWSE_DIVIDEND):
+        code = str(r.get("公司代號", "")).strip()
+        rank = (str(r.get("股利年度", "")).zfill(3), str(r.get("董事會（擬議）股利分派日", "")))
+        if code and (code not in out or rank > out[code]["rank"]):
+            cash = sum(ms.to_float(r.get(k)) or 0 for k in CASH_DIV_FIELDS)
+            out[code] = {"rank": rank, "cash": round(cash, 4), "period": r.get("股利所屬年(季)度") or "",
+                         "meeting": _roc_text(r.get("股東會日期"))}
+    return out
+
+
+@st.cache_data(ttl=21600, max_entries=1, show_spinner=False)
+def load_twse_meetings() -> dict[str, str]:
+    """t187ap41_L：每檔最新的股東常（臨時）會開會日期。"""
+    out: dict[str, str] = {}
+    for r in _twse_rows(TWSE_MEETING):
+        code, day = str(r.get("公司代號", "")).strip(), _roc_text(r.get("開會日期"))
+        if code and day and day > out.get(code, ""):
+            out[code] = day
+    return out
+
+
+@st.cache_data(ttl=1800, max_entries=1, show_spinner=False)
+def load_twse_material() -> dict[str, list[dict]]:
+    """t187ap04_L：證交所當日重大訊息，依公司代號分組。"""
+    out: dict[str, list[dict]] = {}
+    for r in _twse_rows(TWSE_MATERIAL):
+        code = str(r.get("公司代號", "")).strip()
+        subject = " ".join(str(r.get("主旨 ") or r.get("主旨") or "").split())
+        if not code or not subject:
+            continue
+        day = ms.roc_to_date(str(r.get("發言日期", "")))
+        t = str(r.get("發言時間", "")).zfill(6)
+        published = None
+        if day:
+            published = pd.Timestamp(f"{day} {t[:2]}:{t[2:4]}:{t[4:6]}", tz=TZ).to_pydatetime()
+        out.setdefault(code, []).append({"title": subject, "link": None, "published": published,
+                                         "source": "📢 證交所重大訊息"})
+    return out
+
+
+@st.cache_data(ttl=21600, max_entries=50, show_spinner=False)
+def load_yf_dividend(symbol: str) -> dict:
+    """yfinance 除息日、股息發放日與最近一次每股股利（官方查無時備援）。"""
+    out: dict = {}
+    t = yf.Ticker(symbol)
+    try:
+        cal = t.calendar or {}
+        if isinstance(cal, dict):
+            for key, name in (("Ex-Dividend Date", "ex"), ("Dividend Date", "pay")):
+                if cal.get(key):
+                    out[name] = pd.Timestamp(cal[key]).date().isoformat()
+    except Exception:
+        pass
+    try:
+        info = t.info or {}
+        if "ex" not in out and info.get("exDividendDate"):
+            out["ex"] = pd.Timestamp(info["exDividendDate"], unit="s").date().isoformat()
+        if info.get("lastDividendValue"):
+            out["cash"] = float(info["lastDividendValue"])
+    except Exception:
+        pass
+    return out
+
+
+def date_cell(day: str | None) -> str:
+    if not day:
+        return "待公告"
+    return f"{day}（已過）" if day < pd.Timestamp.now(tz=TZ).date().isoformat() else day
+
+
+def dividend_rows(holdings: dict[str, dict]) -> tuple[list[dict], list[str]]:
+    errors = []
+    try:
+        divs = load_twse_dividends()
+    except Exception:
+        divs, errors = {}, errors + ["證交所股利分派（t187ap45_L）"]
+    try:
+        meetings = load_twse_meetings()
+    except Exception:
+        meetings, errors = {}, errors + ["證交所股東會日期（t187ap41_L）"]
+    rows = []
+    for sym, p in holdings.items():
+        code = sym.split(".")[0]
+        off, yfd = divs.get(code) or {}, load_yf_dividend(sym)
+        cash = off.get("cash") if off.get("cash") else yfd.get("cash")
+        rows.append({
+            "股票名稱(代號)": f"{load_name(sym)}({code})",
+            "持有股數": p["shares"],
+            "每股現金股利": round(cash, 4) if cash else None,
+            "預估可領股息(元)": round(cash * p["shares"]) if cash else None,
+            "除息日": date_cell(yfd.get("ex")),
+            "股息發放日": date_cell(yfd.get("pay")),
+            "股東會日期": date_cell(meetings.get(code) or off.get("meeting")),
+        })
+    return rows, errors
+
+
+def home_news(symbol: str, name: str, material: dict[str, list[dict]], limit: int = 3) -> list[dict]:
+    """官方重大訊息優先，再補 Google News 近 7 天新聞（不足時放寬到 30 天），去重後取最新 limit 則。"""
+    code = symbol.split(".")[0]
+    query = f"{name} {code}" if name != symbol else code
+    news = fetch_google_news(f"{query} when:7d", limit=10)
+    if len(news) < limit:
+        news += fetch_google_news(f"{query} when:30d", limit=10)
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    news.sort(key=lambda x: x["published"] or oldest, reverse=True)
+    out, seen = [], set()
+    for n in material.get(code, []) + news:
+        key = re.sub(r"\W", "", n["title"])[:30]
+        if n["title"] and key not in seen:
+            seen.add(key)
+            out.append(n)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def page_home() -> None:
+    st.title("🏠 個人投資戰情室")
+    positions = {s: p for s, p in st.session_state.positions.items() if p.get("shares", 0) > 0}
+    calcs, _ = portfolio_calcs(period)
+    calcs = {s: c for s, c in calcs.items() if s in positions}
+
+    # 區塊一：💼 帳面資產總覽
+    st.subheader("💼 帳面資產總覽")
+    cost = sum(c["total_cost"] for c in calcs.values())
+    mv = sum(c["market_value"] for c in calcs.values())
+    net = sum(c["net"] for c in calcs.values())
+    k1, k2, k3, k4 = st.columns(4, border=True)
+    k1.metric("總投入成本", f"{cost:,.0f} 元")
+    k2.metric("目前總市值", f"{mv:,.0f} 元")
+    k3.metric("預估淨損益", f"{net:+,.0f} 元", f"{net / cost * 100:+.2f}%" if cost else None,
+              delta_color="inverse",  # 台股慣例：賺紅賠綠
+              help=f"已預扣賣出手續費與證交稅（券商：{fee_rule()['label']}）")
+    k4.metric("可用現金餘額", f"{st.session_state.get('cash', 0):,.0f} 元")
+    if not positions:
+        st.info("尚未輸入持倉。請在左側「⭐ 自選股管理 → 💰 編輯持倉成本」填入持有股數與買入均價。")
+        return
+    if missing := [s for s in positions if s not in calcs]:
+        st.caption(f"⚠️ {'、'.join(missing)} 暫時抓不到股價，未計入總覽。")
+
+    # 區塊二：📅 持股股息與股東會一覽表
+    st.subheader("📅 持股股息與股東會")
+    with st.spinner("讀取股利與股東會資料…"):
+        rows, errors = dividend_rows(positions)
+    st.dataframe(
+        pd.DataFrame(rows), hide_index=True, width="stretch",
+        column_config={
+            "持有股數": st.column_config.NumberColumn(format="%d"),
+            "每股現金股利": st.column_config.NumberColumn(format="%.4g 元"),
+            "預估可領股息(元)": st.column_config.NumberColumn(format="%d"),
+        },
+    )
+    st.caption("每股現金股利取證交所最新一期分派（上櫃股改用 Yahoo）；除息日、發放日來自 Yahoo Finance。"
+               + (f" ⚠️ {'、'.join(errors)} 暫時無法讀取。" if errors else ""))
+
+    # 區塊三：📢 持股公司近期重大資訊
+    st.subheader("📢 持股近期重大資訊")
+    try:
+        material = load_twse_material()
+    except Exception:
+        material = {}
+    for sym in positions:
+        name = load_name(sym)
+        with st.container(border=True):
+            head, btn = st.columns([5, 1], vertical_alignment="center")
+            head.markdown(f"**{md_escape(name)}** <span style='opacity:.6'>{sym}</span>", unsafe_allow_html=True)
+            btn.button("🔍 深入分析", key=f"home_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+            items = home_news(sym, name, material)
+            if not items:
+                st.caption("近期無相關資訊。")
+            for n in items:
+                title = md_escape(n["title"])
+                title = f"[{title}]({n['link']})" if n.get("link") else title
+                st.markdown(f"- {title} <span style='opacity:.6;font-size:13px'>{fmt_date(n['published'])}｜"
+                            f"{md_escape(n['source'])}</span>", unsafe_allow_html=True)
+
 
 # =====================================================================
 # 頁面：⭐ 我的自選股總覽看板
@@ -3488,7 +3698,9 @@ def page_budget() -> None:
 # =====================================================================
 # 頁面路由
 # =====================================================================
-if st.session_state.nav_page == PAGE_SCAN:
+if st.session_state.nav_page == PAGE_HOME:
+    page_home()
+elif st.session_state.nav_page == PAGE_SCAN:
     page_scan()
 elif st.session_state.nav_page == PAGE_BUDGET:
     page_budget()
