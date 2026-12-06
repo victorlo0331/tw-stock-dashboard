@@ -39,20 +39,22 @@ UP, DOWN = "#d32f2f", "#2e7d32"  # 台股慣例：漲紅跌綠
 FEE_RATE = 0.001425
 
 
-def load_cloud_portfolio() -> dict | None:
-    """從 Supabase 讀取 PORTFOLIO_EMAIL（預設 GMAIL_USER）的 portfolio_json；未設定或失敗回傳 None。"""
+def load_cloud_portfolio() -> tuple[dict | None, str | None, str | None]:
+    """讀取 PORTFOLIO_EMAIL（預設 GMAIL_USER，忽略大小寫）的 portfolio_json。
+    回傳 (資料, 對應到的 Email, 失敗原因)；成功時失敗原因為 None。"""
     url, key = os.environ.get("SUPABASE_URL", "").strip(), os.environ.get("SUPABASE_KEY", "").strip()
     email = (os.environ.get("PORTFOLIO_EMAIL") or os.environ.get("GMAIL_USER") or "").strip().lower()
-    if not (url and key and email):
-        print("未設定 SUPABASE_URL／SUPABASE_KEY 或 Email，略過雲端持股。")
-        return None
+    missing = [n for n, v in (("SUPABASE_URL", url), ("SUPABASE_KEY", key)) if not v]
+    if missing:
+        return None, None, f"未設定 {'、'.join(missing)}（GitHub Secrets）"
     try:
-        data = cloud.load_portfolio(cloud.make_client(url, key), email)
+        matched, data, note = cloud.find_portfolio(cloud.make_client(url, key), email)
     except Exception as e:  # noqa: BLE001
-        print(f"⚠️ Supabase 讀取失敗，改用 WATCHLIST：{e}")
-        return None
-    print("☁️ 已讀取雲端資料" if data else "☁️ 雲端查無此 Email 的資料")
-    return data
+        return None, None, f"雲端讀取失敗：{type(e).__name__}: {str(e)[:200]}"
+    if data is None:
+        return None, matched, note
+    print(f"☁️ {note}（{matched}）")
+    return data, matched, None
 
 
 def position_pnl(symbol: str, shares: int, cost: float, price: float) -> dict:
@@ -168,7 +170,7 @@ def fact_text(f: dict) -> str:
         lines.append(f"- 近 20 日支撐 {t['support']:,.2f}／壓力 {t['resistance']:,.2f}；近 60 日最高 {t['high60']:,.2f}；"
                      f"停損參考（支撐 × 0.97）{t['stop']:,.2f}")
     if h := f.get("holding"):
-        lines.append(f"- 💼 我的持倉：{h['shares']:,} 股、買入均價 {h['cost']:,.2f}、成本 {h['total_cost']:,} 元、"
+        lines.append(f"- 💼 我的真實持倉：{h['shares']:,} 股、買入均價 {h['cost']:,.2f}、成本 {h['total_cost']:,} 元、"
                      f"市值 {h['market_value']:,.0f} 元，帳面預估淨損益 {h['net']:+,.0f} 元（{h['net_pct']:+.2f}%，已預扣賣出手續費與證交稅）")
     block = fh.firsthand_lines(f["name"], f["symbol"], f["material"], f["insti"], f["insider"], f["vol"])
     return "\n".join(lines) + "\n" + block
@@ -195,7 +197,7 @@ def build_prompt(facts: list[dict], date_text: str) -> str:
 - 若有任何背離或內部人申報，加一段 <h3>🚨 第一手情報警示</h3>；沒有就省略。
 - 接著每檔一小段 <h3>名稱（代號）</h3>，各用 3～4 個 <li>：今日表現與籌碼、明日偏多／觀望／偏空判斷、
   明日買點（引用支撐或均線價位）、停損與止盈價位（引用停損參考與壓力價位）。
-- 有「💼 我的持倉」的股票，第一個 <li> 必須是 <b>明日持倉建議：續抱／分批止盈／停損出場</b>（三選一），
+- 有「💼 我的真實持倉」的股票，第一個 <li> 必須是 <b>明日持倉建議：續抱／分批止盈／停損出場</b>（三選一），
   並依買入均價、帳面淨損益%、停損參考價與壓力價說明理由；跌破停損參考價時要明確建議停損，接近壓力且獲利時建議分批止盈。
 - 上漲數字用紅色 {UP}、下跌用綠色 {DOWN}。全文精簡，手機一眼看完。
 """
@@ -239,7 +241,7 @@ def _color(v) -> str:
 def hold_cell(h: dict | None) -> str:
     if not h:
         return "—"
-    return (f"<span style='color:{_color(h['net'])}'>{h['net']:+,.0f}<br><small>{h['net_pct']:+.2f}%</small></span>"
+    return (f"💼 <span style='color:{_color(h['net'])}'>{h['net']:+,.0f}<br><small>{h['net_pct']:+.2f}%</small></span>"
             f"<br><small>{h['shares']:,} 股@{h['cost']:,.2f}</small>")
 
 
@@ -281,7 +283,7 @@ def data_table(facts: list[dict]) -> str:
             + (f"<ul style='font-size:13px'>{''.join(details)}</ul>" if details else ""))
 
 
-def build_email(facts: list[dict], ai_html: str | None, date_text: str, source: str) -> str:
+def build_email(facts: list[dict], ai_html: str | None, date_text: str, source: str, status: str) -> str:
     ai = ai_html or "<p>（本次未取得 AI 濃縮分析，以下為官方數據總表。）</p>"
     held = [f["holding"] for f in facts if f.get("holding")]
     summary = ""
@@ -290,6 +292,7 @@ def build_email(facts: list[dict], ai_html: str | None, date_text: str, source: 
         summary = (f"<p style='font-size:15px'>💼 持股帳面預估淨損益：<b style='color:{_color(net)}'>{net:+,.0f} 元"
                    f"（{net / cost * 100:+.2f}%）</b>｜總成本 {cost:,} 元｜市值 {sum(h['market_value'] for h in held):,.0f} 元</p>")
     return f"""<div style="font-family:-apple-system,'Microsoft JhengHei',sans-serif;max-width:720px;margin:auto;color:#212121">
+<p style="font-size:12px;color:{'#2e7d32' if status.startswith('☁️') else '#c62828'};margin:0 0 8px">{html.escape(status)}</p>
 <h2 style="margin-bottom:4px">📊 台股盤後重點與明日買賣點戰報</h2>
 <p style="color:#757575;margin-top:0">{date_text}｜{source} {len(facts)} 檔｜三大法人單位：張（紅＝買超、綠＝賣超）</p>
 {summary}
@@ -319,14 +322,22 @@ def send_mail(subject: str, html_body: str) -> None:
 
 
 def main() -> None:
-    data = load_cloud_portfolio()
+    data, email, error = load_cloud_portfolio()
     holds = cloud.holdings(data)
-    if holds:  # 優先：雲端真實持股（持有股數 > 0）
-        symbols, source = list(holds), "雲端持股"
-    else:      # 沒有持股：WATCHLIST → 雲端自選股 → 預設清單
-        raw = os.environ.get("WATCHLIST", "").strip() or ",".join((data or {}).get("watchlist") or [])
-        symbols, source = parse_watchlist(raw or None), "自選股"
-    print(f"巡檢清單（{source}）：{', '.join(symbols)}")
+    # 雲端有資料：收藏的自選股 ＋ 持股（股數 > 0）合併去重，全部納入
+    symbols = list(dict.fromkeys([*holds, *cloud.watchlist(data)]))
+    if symbols:
+        source = "雲端收藏與持股"
+        status = (f"☁️ 已從 Supabase 雲端同步帳號（{email}）的收藏與持股（共 {len(symbols)} 檔，"
+                  f"其中 💼 真實持倉 {len(holds)} 檔）")
+    else:
+        env_wl = os.environ.get("WATCHLIST", "").strip()
+        symbols = parse_watchlist(env_wl or None)
+        fallback = "GitHub WATCHLIST 變數" if env_wl else "預設清單"
+        reason = error or (f"帳號（{email}）的雲端資料沒有任何自選股或持股" if data is not None else "找不到雲端資料")
+        source, status = "自選股", f"⚠️ {reason}，暫以{fallback}發送（共 {len(symbols)} 檔）"
+    print(status)
+    print(f"巡檢清單：{', '.join(symbols)}")
     facts, traded_today = collect(symbols, holds)
     force = os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes")
     if not traded_today and not force:
@@ -335,7 +346,7 @@ def main() -> None:
     now = pd.Timestamp.now(tz=TZ)
     date_text = f"{now:%Y-%m-%d}（{'一二三四五六日'[now.weekday()]}）"
     ai_html = call_gemini(build_prompt(facts, date_text))
-    body = build_email(facts, ai_html, date_text, source)
+    body = build_email(facts, ai_html, date_text, source, status)
     send_mail(f"📊 台股盤後戰報 {pd.Timestamp.now(tz=TZ):%Y-%m-%d}｜{len(facts)} 檔重點與明日買賣點", body)
 
 
