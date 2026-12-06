@@ -60,6 +60,14 @@ def run_backtest(df: pd.DataFrame, scores: pd.Series, stops: pd.Series, capital:
             elif shares > 0 and sc[i] <= sell_th:
                 pending = "sell"
 
+    # 期末仍持有：只供明細表顯示（以最後收盤價扣除賣出成本估算），不影響策略與報酬計算
+    open_trade = None
+    if shares > 0:
+        value = sell_fn(shares, closes[-1])
+        open_trade = {"進場日": entry_date, "進場價": entry_px, "估算日": d.index[-1], "估算價": closes[-1],
+                      "股數": shares, "pnl": value - entry_cost,
+                      "報酬率%": (value / entry_cost - 1) * 100 if entry_cost else 0.0}
+
     # Buy & Hold
     bh_qty, bh_cost = buy_fn(capital, opens[0])
     bh_cash = capital - bh_cost
@@ -74,7 +82,7 @@ def run_backtest(df: pd.DataFrame, scores: pd.Series, stops: pd.Series, capital:
         "bh_return": (bh.iloc[-1] / capital - 1) * 100,
         "n_trades": len(trades), "win_rate": wins / len(trades) * 100 if trades else None,
         "mdd": max_drawdown(eq), "bh_mdd": max_drawdown(bh),
-        "open_position": shares > 0, "start": d.index[0], "end": d.index[-1],
+        "open_position": shares > 0, "open_trade": open_trade, "start": d.index[0], "end": d.index[-1],
         "bh_feasible": bh_qty > 0,
     }
 

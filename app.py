@@ -2278,7 +2278,11 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 持有中評分 **≤ 賣出門檻（預設 45）** → 隔日開盤賣出；盤中跌破**停損價**（進場訊號日近 20 日最低 × 0.97）→ 停損出場
 - 買賣都計入所選券商手續費（扣除退傭）與賣出證交稅（股票 0.3%／ETF 0.1%）；本金與門檻可自行調整。
 - 卡片：**本系統策略總報酬率 vs 單純買進持有報酬率**、交易總次數、勝率（扣費後獲利的交易比例）、最大回撤 MDD。
+- 分頁最上方的 **📅 本次回測演練區間**：顯示實際演練的起訖日期與交易日數（已扣除前約 60 個交易日的均線暖機期）。
 - 圖表：上方收盤價與 🔺買進／🔻賣出點，下方策略與買進持有的資金成長曲線。
+- 圖表下方 **📜 歷史模擬交易明細表**（點開展開）：每筆交易的買進日期／價格、賣出日期／價格、持有天數（日曆天）、
+  單筆淨報酬率（已扣手續費與證交稅）、淨損益與出場原因（觸發停損／評分轉弱賣出）；
+  期末尚未賣出的部位顯示「持有中（以最新收盤價估算）」，不計入交易次數與勝率。本策略沒有固定止盈價，獲利在評分轉弱時賣出實現。
 - ⚠️ 前約 60 個交易日用於計算季線；未計滑價、漲跌停無法成交與除權息（使用未還原股價），過去績效不代表未來。
 """),
     ("6️⃣ 供應鏈全景與新訂單情報", """
@@ -2878,8 +2882,47 @@ def bt_fee(n: int, price: float, rule: dict) -> int:
     return net_fee(lots * 1000 * price, False, rule) + net_fee(odd * price, True, rule)
 
 
+BT_EXIT_REASON = {"觸及停損": "觸發停損（盤中跌破進場訊號日近 20 日最低 × 0.97）",
+                  "評分轉弱": "評分轉弱賣出（趨勢評分 ≤ 賣出門檻，隔日開盤賣出）"}
+
+
+def render_trade_log(r: dict) -> None:
+    """📜 歷史模擬交易明細表：每筆完整交易＋期末尚未賣出的部位。"""
+    fmt = lambda t: pd.Timestamp(t).strftime("%Y-%m-%d")  # noqa: E731
+    rows = [{
+        "買進日期": fmt(t["進場日"]), "買進價格": round(t["進場價"], 2),
+        "賣出日期": fmt(t["出場日"]), "賣出價格": round(t["出場價"], 2),
+        "持有天數": (pd.Timestamp(t["出場日"]) - pd.Timestamp(t["進場日"])).days,
+        "單筆淨報酬率(%)": round(t["報酬率%"], 2), "淨損益(元)": round(t["pnl"]),
+        "出場原因": BT_EXIT_REASON.get(t["出場原因"], t["出場原因"]),
+    } for t in r["trades"]]
+    if ot := r.get("open_trade"):
+        rows.append({
+            "買進日期": fmt(ot["進場日"]), "買進價格": round(ot["進場價"], 2),
+            "賣出日期": "持有中（以最新收盤價估算）", "賣出價格": round(ot["估算價"], 2),
+            "持有天數": (pd.Timestamp(ot["估算日"]) - pd.Timestamp(ot["進場日"])).days,
+            "單筆淨報酬率(%)": round(ot["報酬率%"], 2), "淨損益(元)": round(ot["pnl"]),
+            "出場原因": "尚未出場（估算已預扣賣出手續費與證交稅）",
+        })
+    label = f"📜 歷史模擬交易明細表（{r['n_trades']} 筆已完成交易" + ("＋1 筆持有中）" if r.get("open_trade") else "）")
+    with st.expander(label):
+        if not rows:
+            st.caption("回測期間評分從未達到買進門檻，沒有任何交易。")
+            return
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
+            "買進價格": st.column_config.NumberColumn(format="%.2f"),
+            "賣出價格": st.column_config.NumberColumn(format="%.2f"),
+            "持有天數": st.column_config.NumberColumn(format="%d 天"),
+            "單筆淨報酬率(%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            "淨損益(元)": st.column_config.NumberColumn(format="%+d"),
+        })
+        st.caption("持有天數為日曆天（買進日到賣出日）；單筆淨報酬率已扣除買賣手續費（含退傭）與賣出證交稅。"
+                   "本策略沒有固定止盈價，獲利是在評分轉弱時賣出實現；持有中部位不計入交易次數與勝率。")
+
+
 def render_backtest(symbol: str, name: str) -> None:
     st.subheader("⏳ 歷史策略回測驗證")
+    period_box = st.empty()  # 📅 回測演練區間（算完後填入，顯示在分頁最上方）
     st.caption("以本系統的量化趨勢評分（均線排列＋月線／季線＋RSI＋MACD）回測過去 2 年日線：評分 ≥ 買進門檻 → 隔日開盤全額買進；"
                "評分 ≤ 賣出門檻 → 隔日開盤賣出；盤中跌破停損價（進場訊號日近 20 日最低 × 0.97）→ 停損出場。"
                "買賣皆計入所選券商手續費（含退傭）、賣出證交稅（股票 0.3%／ETF 0.1%）。")
@@ -2910,8 +2953,9 @@ def render_backtest(symbol: str, name: str) -> None:
         st.warning("模擬本金不足以買進 1 股，請提高本金。")
         return
 
-    st.caption(f"回測期間：{r['start']:%Y-%m-%d} ～ {r['end']:%Y-%m-%d}（前約 60 個交易日用於計算季線等指標）｜"
-               f"券商：{rule['label']}")
+    period_box.info(f"📅 **本次回測演練區間：{r['start']:%Y-%m-%d} 至 {r['end']:%Y-%m-%d}**"
+                    f"（共計 {len(r['equity'])} 個交易日，已扣除均線暖機期）")
+    st.caption(f"資料抓取近 2 年日線，最前面約 60 個交易日只用於計算季線（MA60）等指標、不進行交易｜券商：{rule['label']}")
     diff = r["total_return"] - r["bh_return"]
     k1, k2, k3, k4, k5 = st.columns(5, border=True)
     k1.metric("本系統策略總報酬率", f"{r['total_return']:+.2f}%", f"{diff:+.2f} 個百分點 vs 買進持有",
@@ -2942,12 +2986,7 @@ def render_backtest(symbol: str, name: str) -> None:
                       legend=dict(orientation="h", y=1.08))
     st.plotly_chart(fig, width="stretch")
 
-    if r["trades"]:
-        with st.expander(f"📋 交易明細（{r['n_trades']} 筆已完成交易）"):
-            tdf = pd.DataFrame(r["trades"]).rename(columns={"pnl": "淨損益(元)"})
-            for col in ("進場日", "出場日"):
-                tdf[col] = pd.to_datetime(tdf[col]).dt.strftime("%Y-%m-%d")
-            st.dataframe(tdf.round({"進場價": 2, "出場價": 2, "報酬率%": 2}), hide_index=True, width="stretch")
+    render_trade_log(r)
     st.caption("⚠️ 回測以歷史資料模擬，未計入滑價、漲跌停無法成交與除權息調整（使用未還原股價），"
                "過去績效不代表未來報酬，僅供驗證策略特性參考。")
 
