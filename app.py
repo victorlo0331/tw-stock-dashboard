@@ -1851,6 +1851,133 @@ def remove_stock(symbol: str) -> None:
         flash("info", f"已將 {symbol} 從自選股移除" + ("，並一併刪除它的持倉紀錄。" if had_pos else "。"))
 
 
+POS_MODES = ["🟢 買入（加碼攤平）", "🔴 賣出（減碼／清倉）", "⚙️ 直接校準（手動設定）"]
+
+
+def trade_msg(prefix: str, kind: str, text: str) -> None:
+    st.session_state.trade_msg = (prefix, kind, text)
+    st.toast(text, icon="✅" if kind == "success" else "⚠️")
+
+
+def fill_all_shares(key: str, symbol: str) -> None:
+    """「一鍵填入全部股數」：賣出股數＝目前持有股數。"""
+    st.session_state[key] = int(st.session_state.positions.get(symbol, {}).get("shares", 0))
+
+
+def record_trade(prefix: str, side: str, symbol: str) -> None:
+    """確認買入／賣出記帳：重算持倉與可用現金，並立即寫回網址、瀏覽器與雲端。"""
+    ss, k = st.session_state, f"{prefix}_{side}"
+    n, price = int(ss.get(f"{k}_n") or 0), float(ss.get(f"{k}_px") or 0)
+    use_cash = bool(ss.get(f"{k}_cash", True))
+    if n <= 0 or price <= 0:
+        trade_msg(prefix, "error", "股數與成交單價都必須大於 0。")
+        return
+    rule, pos, name = fee_rule(), dict(ss.positions), load_name(symbol)
+    if side == "buy":
+        r = trade_buy(pos.get(symbol), n, price, rule)
+        if r["shares"] > 10**9 or r["cost"] >= 10**6:
+            trade_msg(prefix, "error", "股數或均價超出可記錄範圍，請確認輸入。")
+            return
+        pos[symbol] = {"shares": r["shares"], "cost": r["cost"]}
+        set_positions(pos)
+        text = (f"已記錄買入 {name} {n:,} 股 @ {price:,.2f}（含手續費 {r['fee']:,} 元，共 {r['total']:,} 元）；"
+                f"目前持有 {r['shares']:,} 股、新均價 {r['cost']:,.2f} 元。")
+        kind = "success"
+        if use_cash:
+            short = r["total"] - int(ss.cash)
+            set_cash(max(0, int(ss.cash) - r["total"]))
+            text += f"可用現金扣除 {r['total']:,} 元。"
+            if short > 0:
+                kind = "warning"
+                text += f"⚠️ 可用現金不足 {short:,} 元，已照常記帳並將可用現金歸零。"
+    else:
+        held = int(pos.get(symbol, {}).get("shares", 0))
+        if held <= 0:
+            trade_msg(prefix, "error", f"{name} 目前沒有持倉，無法賣出。")
+            return
+        if n > held:
+            trade_msg(prefix, "error", f"賣出股數 {n:,} 股超過目前持有的 {held:,} 股。")
+            return
+        cost = float(pos[symbol]["cost"])
+        r = trade_sell(symbol, cost, n, price, rule)
+        if n == held:
+            del pos[symbol]
+        else:
+            pos[symbol] = {"shares": held - n, "cost": cost}  # 剩餘部位維持原均價
+        set_positions(pos)
+        text = (f"已記錄賣出 {name} {n:,} 股 @ {price:,.2f}：淨入帳 {r['net_in']:,} 元"
+                f"（手續費 {r['fee']:,}＋證交稅 {r['tax']:,}），**已實現淨損益 {r['pnl']:+,} 元（{r['pct']:+.2f}%）**"
+                + (f"，次月另退傭約 {r['rebate']:,} 元" if r["rebate"] else "")
+                + (f"；剩餘 {held - n:,} 股、均價 {cost:,.2f} 元。" if n < held else "；已全部賣出並移除此持倉。"))
+        kind = "success"
+        if use_cash:
+            set_cash(int(ss.cash) + r["net_in"])
+            text += f"可用現金加回 {r['net_in']:,} 元。"
+    for x in ("n", "px"):
+        ss.pop(f"{k}_{x}", None)
+    trade_msg(prefix, kind, text)
+    cloud_save()  # 已登入 Google 帳號時立即寫入 Supabase（每日盤後戰報讀取的也是這份）
+
+
+def render_trade_panel(prefix: str, side: str, symbols: list[str] | None = None, fixed: str | None = None,
+                       price_hint: float | None = None) -> None:
+    """買入／賣出記帳表單（側邊欄與個股頁共用）；fixed 為個股頁目前的股票。"""
+    ss, buy, k = st.session_state, side == "buy", f"{prefix}_{side}"
+    if fixed:
+        sym = fixed
+    else:
+        choices = list(symbols or []) if buy else [s for s in (symbols or []) if s in ss.positions]
+        if not choices:
+            st.caption("目前沒有持倉可以賣出。")
+            return
+        sym = st.selectbox("股票", choices, key=f"{k}_sym", format_func=lambda x: f"{load_name(x)}（{x}）")
+    p = ss.positions.get(sym)
+    if p:
+        st.caption(f"目前持有 **{int(p['shares']):,} 股**・均價 {float(p['cost']):,.2f} 元")
+    elif not buy:
+        st.caption(f"{load_name(sym)} 目前沒有持倉，無法賣出。")
+        return
+    else:
+        st.caption("目前沒有持倉，買入後會新增這筆持倉。")
+    if price_hint and f"{k}_px" not in ss:
+        ss[f"{k}_px"] = round(float(price_hint), 2)
+    tax = "0.1%" if sym.split(".")[0].startswith("00") else "0.3%"
+    with st.form(f"{k}_form", border=False):
+        c1, c2 = st.columns(2)
+        c1.number_input("買入股數" if buy else "賣出股數", key=f"{k}_n", min_value=0, max_value=10**9, step=1000,
+                        help="1000 股 = 1 張；零股直接輸入股數。")
+        c2.number_input(f"{'買入' if buy else '賣出'}成交單價（元）", key=f"{k}_px", min_value=0.0, max_value=999999.0,
+                        step=0.5, format="%.2f")
+        st.checkbox("同時從可用現金扣除買入總金額（含所選券商手續費）" if buy
+                    else f"將賣出淨入帳金額（已扣手續費與 {tax} 證交稅）加回可用現金", value=True, key=f"{k}_cash")
+        if buy:
+            st.form_submit_button("🟢 確認買入記帳", on_click=record_trade, args=(prefix, side, sym),
+                                  type="primary", width="stretch")
+        else:
+            b1, b2 = st.columns([1, 1.4])
+            b1.form_submit_button("一鍵填入全部股數", on_click=fill_all_shares, args=(f"{k}_n", sym), width="stretch")
+            b2.form_submit_button("🔴 確認賣出記帳", on_click=record_trade, args=(prefix, side, sym),
+                                  type="primary", width="stretch")
+    st.caption(fee_rule_caption(None if buy else (TAX_ETF if tax == "0.1%" else TAX_STOCK)))
+
+
+def show_trade_msg(prefix: str) -> None:
+    m = st.session_state.get("trade_msg")
+    if m and m[0] == prefix:
+        st.session_state.pop("trade_msg")
+        getattr(st, m[1])(m[2])
+
+
+def render_quick_trade(symbol: str, price: float) -> None:
+    """個股頁「⚡ 快速記錄一筆買入／賣出」。"""
+    prefix = f"sp_{symbol}"
+    has_msg = (st.session_state.get("trade_msg") or ("",))[0] == prefix
+    with st.expander("⚡ 快速記錄一筆買入 / 賣出", expanded=has_msg):
+        show_trade_msg(prefix)
+        side = st.radio("記帳動作", POS_MODES[:2], key="sp_side", horizontal=True, label_visibility="collapsed")
+        render_trade_panel(prefix, "buy" if side == POS_MODES[0] else "sell", fixed=symbol, price_hint=price)
+
+
 def save_positions() -> None:
     """「💰 編輯持倉成本」表單送出：股數 > 0 且均價 > 0 才記錄；股數 0 代表沒有持倉。"""
     new, missing_cost = {}, []
@@ -2016,6 +2143,32 @@ def buy_cash_needed(n: int, price: float, rule: dict) -> tuple[int, int]:
     lots, odd = divmod(n, 1000)
     fee = charged_fee(lots * 1000 * price, False, rule) + charged_fee(odd * price, True, rule)
     return _round(n * price) + fee, fee
+
+
+def trade_buy(old: dict | None, n: int, price: float, rule: dict) -> dict:
+    """買入記帳：整股與零股分開計算手續費（成交當下實收），新均價＝(原持有成本＋本筆含手續費總金額) ÷ 新股數，
+    與券商 APP「均價已含買進手續費」的算法一致。"""
+    total, fee = buy_cash_needed(n, price, rule)
+    o_sh, o_cost = (int(old["shares"]), float(old["cost"])) if old else (0, 0.0)
+    shares = o_sh + n
+    return {"shares": shares, "cost": round((o_sh * o_cost + total) / shares, 4), "total": total, "fee": fee,
+            "amount": _round(n * price)}
+
+
+def trade_sell(symbol: str, cost: float, n: int, price: float, rule: dict) -> dict:
+    """賣出記帳：成交金額 − 實收手續費（整股／零股分開、套用低消）− 證交稅（股票 0.3%／ETF 0.1%，無條件捨去）
+    ＝ 淨入帳；已實現淨損益＝淨入帳 − 賣出股數 × 均價。次月退傭另計，不算進淨入帳。"""
+    lots, odd = divmod(n, 1000)
+    fees = [charged_fee(lots * 1000 * price, False, rule), charged_fee(odd * price, True, rule)]
+    fee = sum(fees)
+    rebate = 0 if rule.get("instant") else sum(_floor(f * (1 - rule["discount"])) for f in fees)
+    tax_rate = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
+    amount, tax = _round(n * price), _floor(n * price * tax_rate)
+    net_in = amount - fee - tax
+    basis = _round(n * cost)
+    pnl = net_in - basis
+    return {"amount": amount, "fee": fee, "tax": tax, "tax_rate": tax_rate, "net_in": net_in, "basis": basis,
+            "pnl": pnl, "pct": pnl / basis * 100 if basis else 0.0, "rebate": rebate}
 
 
 def max_buy_shares(budget: float, price: float, rule: dict) -> int:
@@ -2730,6 +2883,22 @@ USER_MANUAL: list[tuple[str, str]] = [
   國泰等「當下折抵」券商則直接以折扣後手續費計算。
 - 「💵 目前可用現金」用於可買股數、攤平試算與 AI 資金配置規劃。
 
+**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式：
+- 🟢 **買入（加碼攤平）**：選股票、輸入買入股數與成交單價，按「確認買入記帳」。
+  - 手續費依所選券商計算（整股、零股分開計算並各自套用最低手續費；次月退傭制券商以成交當下實收的牌告手續費計入）。
+  - **新均價＝（原股數 × 原均價＋本筆成交金額＋買進手續費）÷ 新總股數**（均價含買進手續費，與券商 APP 一致）；還沒有持倉的股票會新增一筆持倉。
+  - 勾選「同時從可用現金扣除…」（預設勾選）時，可用現金減去本筆總金額；現金不足仍會照常記帳，可用現金歸零並提示不足金額。
+- 🔴 **賣出（減碼／清倉）**：只列出有持倉的股票並顯示目前持有股數；可按「一鍵填入全部股數」，輸入成交單價後按「確認賣出記帳」。
+  - **淨入帳＝成交金額 − 實收手續費 − 證交稅**（股票 0.3%、ETF 0.1%，無條件捨去）；
+    **已實現淨損益＝淨入帳 − 賣出股數 × 均價**，報酬率以「賣出股數 × 均價」為分母，記帳後以提示框顯示，並另列次月預估退傭（不計入淨入帳）。
+  - 剩餘股數維持原均價；全部賣出時自動移除這筆持倉（股票仍留在自選股）。
+  - 勾選「將賣出淨入帳金額…加回可用現金」（預設勾選）時，淨入帳金額加回可用現金。
+- ⚙️ **直接校準（手動設定）**：直接輸入每檔的總股數與平均成本，按「💾 儲存持倉」，方便與券商對帳單對齊。
+- 防呆：股數與成交單價都必須大於 0；賣出股數不可超過目前持有股數。
+- 個股深度分析工作區的持倉看板下方也有「⚡ 快速記錄一筆買入 / 賣出」折疊區，可直接替目前這檔股票記帳（成交單價預設帶入最新收盤價，可修改）。
+- 每次記帳後立即更新持倉與可用現金，並同步寫入網址參數（`pos`、`cash`）、瀏覽器備份；已用 Google 登入時同時寫入雲端，
+  每日盤後戰報讀到的就是最新持股。
+
 **🧮 對帳公式（與券商 APP「預估損益」一致）**
 
 | 項目 | 公式 |
@@ -3048,7 +3217,8 @@ with st.sidebar:
 
     if st.session_state.watchlist:
         n_pos = len(st.session_state.positions)
-        with st.expander(f"💰 編輯持倉成本（目前 {n_pos} 筆持倉）", expanded=False):
+        sb_msg = (st.session_state.get("trade_msg") or ("",))[0] == "sb"  # 剛記帳完自動展開，讓結果看得到
+        with st.expander(f"💰 編輯持倉成本（目前 {n_pos} 筆持倉）", expanded=sb_msg):
             st.session_state.setdefault("broker_sel", st.session_state.broker_code)
             st.selectbox("🏦 選擇下單券商", list(BROKERS), key="broker_sel", on_change=on_broker_change,
                          format_func=lambda c: BROKERS[c][0],
@@ -3069,20 +3239,28 @@ with st.sidebar:
             st.number_input("目前可用現金（NTD 元）", key="cash_in", min_value=0, max_value=10**11, step=1000,
                             on_change=on_cash_change,
                             help="用於「資金可買股數與攤平試算」與「AI 資金配置規劃」；只存在你的瀏覽器與網址中。")
-            st.caption("股數 1000 = 1 張；沒有持有就保持 0。填完按最下方「儲存持倉」。")
-            for sym in st.session_state.watchlist:  # 第一次顯示時由已存持倉帶入預設值
-                p = st.session_state.positions.get(sym, {})
-                st.session_state.setdefault(f"pos_sh_{sym}", int(p.get("shares", 0)))
-                st.session_state.setdefault(f"pos_px_{sym}", float(p.get("cost", 0.0)))
-            with st.form("pos_form", border=False):
-                for sym in st.session_state.watchlist:
-                    st.markdown(f"**{load_name(sym)}** <span style='opacity:.6'>{sym}</span>", unsafe_allow_html=True)
-                    p1, p2 = st.columns(2)
-                    p1.number_input("持有股數", key=f"pos_sh_{sym}", min_value=0, max_value=10**9, step=1000)
-                    p2.number_input("買入均價（元）", key=f"pos_px_{sym}", min_value=0.0, max_value=999999.0,
-                                    step=0.5, format="%.2f",
-                                    help="請填券商 APP 顯示的成交均價（已含買進手續費），損益才會與 APP 一致。")
-                st.form_submit_button("💾 儲存持倉", on_click=save_positions, type="primary", width="stretch")
+            st.markdown("**📝 持倉記帳**")
+            show_trade_msg("sb")
+            st.radio("記帳方式", POS_MODES, key="pos_mode", horizontal=True, label_visibility="collapsed")
+            if st.session_state.pos_mode == POS_MODES[0]:
+                render_trade_panel("sb", "buy", st.session_state.watchlist)
+            elif st.session_state.pos_mode == POS_MODES[1]:
+                render_trade_panel("sb", "sell", st.session_state.watchlist)
+            else:
+                st.caption("股數 1000 = 1 張；沒有持有就保持 0。填完按最下方「儲存持倉」。")
+                for sym in st.session_state.watchlist:  # 第一次顯示時由已存持倉帶入預設值
+                    p = st.session_state.positions.get(sym, {})
+                    st.session_state.setdefault(f"pos_sh_{sym}", int(p.get("shares", 0)))
+                    st.session_state.setdefault(f"pos_px_{sym}", float(p.get("cost", 0.0)))
+                with st.form("pos_form", border=False):
+                    for sym in st.session_state.watchlist:
+                        st.markdown(f"**{load_name(sym)}** <span style='opacity:.6'>{sym}</span>", unsafe_allow_html=True)
+                        p1, p2 = st.columns(2)
+                        p1.number_input("持有股數", key=f"pos_sh_{sym}", min_value=0, max_value=10**9, step=1000)
+                        p2.number_input("買入均價（元）", key=f"pos_px_{sym}", min_value=0.0, max_value=999999.0,
+                                        step=0.5, format="%.2f",
+                                        help="請填券商 APP 顯示的成交均價（已含買進手續費），損益才會與 APP 一致。")
+                    st.form_submit_button("💾 儲存持倉", on_click=save_positions, type="primary", width="stretch")
     if lvl := asset_level(period):
         st.markdown(f"<div style='font-size:13px;margin:4px 0'>📊 <b>資產水位</b><br>{lvl['text']}</div>",
                     unsafe_allow_html=True)
@@ -4912,6 +5090,7 @@ def page_stock() -> None:
     if pos := st.session_state.positions.get(symbol):
         holding = calc_position(symbol, pos["shares"], pos["cost"], float(last["Close"]))
         render_holding_dashboard(holding, support, resistance, last)
+    render_quick_trade(symbol, float(last["Close"]))  # ⚡ 快速記錄一筆買入／賣出（沒有持倉時也可直接買入）
 
     # =====================================================================
     # 資料蒐集（各子分頁與 AI 共用）
