@@ -297,6 +297,27 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   box-shadow:inset 3px 0 0 var(--tw-gold),var(--tw-shadow)}
 .tw-wl b{display:block;font-size:.9rem;line-height:1.25}.tw-wl span{font-size:.72rem;opacity:.6;font-family:var(--tw-num)}
 
+/* ── 側邊欄功能導覽：隱藏單選圈圈，改為緊湊導覽列（只作用於 .st-key-tw_nav） ── */
+.tw-nav-label{font-size:.75rem;font-weight:600;letter-spacing:.14em;opacity:.55;margin:.15rem 0 .4rem .2rem}
+.st-key-tw_nav [data-testid="stRadioGroup"]{gap:4px;min-height:0;align-items:stretch}
+.st-key-tw_nav [data-testid="stRadioGroup"]>*{width:100%}
+.st-key-tw_nav [data-testid="stRadioOption"]{position:relative;width:100%;box-sizing:border-box;padding:8px 12px;
+  border-radius:8px;border:1px solid transparent;opacity:.72;
+  transition:background-color 150ms var(--tw-ease),border-color 150ms var(--tw-ease),opacity 150ms var(--tw-ease),
+    box-shadow 150ms var(--tw-ease)}
+.st-key-tw_nav [data-testid="stRadioOption"]>div>div:first-child:not([data-testid]),
+.st-key-tw_nav [data-testid="stRadioOption"] div:has(+[data-testid="stMarkdownContainer"]){display:none!important}
+.st-key-tw_nav [data-testid="stRadioOption"]>div{gap:0}
+.st-key-tw_nav [data-testid="stRadioOption"] p{font-size:.9rem;line-height:1.35;margin:0}
+.st-key-tw_nav [data-testid="stRadioOption"][data-selected],
+.st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked){opacity:1;background-color:rgba(128,128,128,.12);
+  border-color:var(--tw-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 1px 2px rgba(0,0,0,.05)}
+.st-key-tw_nav [data-testid="stRadioOption"][data-selected] p,
+.st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked) p{font-weight:700}
+.st-key-tw_nav [data-testid="stRadioOption"][data-selected]::before,
+.st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked)::before{content:"";position:absolute;left:-1px;top:7px;bottom:7px;
+  width:3px;border-radius:3px;background:var(--tw-gold);box-shadow:0 0 10px var(--tw-gold)}
+
 /* ── hover 只在有滑鼠的裝置啟用 ── */
 @media (hover:hover) and (pointer:fine){
   .tw-tile:hover,.tw-mini:hover,[class*="st-key-tw_wl_"]:hover{transform:translateY(-2px);
@@ -307,6 +328,7 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   .tw-tile:hover .tw-chip.tw-down{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-down) 55%,transparent),0 0 22px -4px var(--tw-down)}
   span.stMarkdownBadge:hover{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 35%,transparent);filter:saturate(1.15)}
   [data-testid="stTab"]:not([data-selected]):hover{background-color:rgba(128,128,128,.08)}
+  .st-key-tw_nav [data-testid="stRadioOption"]:not([data-selected]):hover{background-color:rgba(128,128,128,.08);opacity:1}
   .stButton button:hover,.stFormSubmitButton button:hover{
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
@@ -2453,6 +2475,8 @@ USER_MANUAL: list[tuple[str, str]] = [
     國際風向球小卡則是紅＝順風、綠＝逆風、金＝中性。
   - **分頁**改為膠囊分段控制器，選中的分頁以白色（深色主題為半透明）底卡標示並平滑滑動；按鈕游標移入時邊框出現淡淡光暈，按下時微縮。
   - **側邊欄自選股**改為卡片列表，目前分析中的股票以金色左邊條與「▶」標示。
+  - **側邊欄功能導航選單**改為緊湊導覽列（不顯示單選圈圈）：目前所在頁面以淡底卡片、粗體與左側 3px 金色指示條標示，
+    游標移入其他項目時背景微亮；「圖表區間」等其他選項維持原樣。
   - 使用滑鼠時，卡片在游標移入時約 0.18 秒內上浮 2px、邊框與陰影加深；手機觸控不觸發 hover。
     系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
   - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
@@ -2783,8 +2807,9 @@ def page_manual() -> None:
 
 with st.sidebar:
     sync_watchlist_storage()
-    st.header("🧭 功能導航選單")
-    st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
+    st.markdown("<div class='tw-nav-label'>🧭 功能導航選單</div>", unsafe_allow_html=True)
+    with st.container(key="tw_nav"):  # 只改造這組導覽 radio 的外觀；路由仍由 key="nav_page" 決定
+        st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
 
     st.divider()
     st.header("💵 可用資金預算")
