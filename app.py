@@ -1389,7 +1389,7 @@ def esc(v) -> str:
     return html.escape(str(v))
 
 
-def chip(text: str, tone: str) -> str:
+def tw_chip(text: str, tone: str) -> str:
     return f"<span class='tw-chip {tcls(tone)}'>{text}</span>"
 
 
@@ -3367,9 +3367,9 @@ def render_firsthand_radar(fd: dict) -> None:
             t = "bull" if vol["hot"] else pt
             when = f"{vol['date']} {vol['time']}".strip()
             body = (f"<div class='tw-mid tw-num {tcls(pt)}'>{vol['price']:,.2f}</div>"
-                    + chip(f"{arrow_of(vol['pct'])} {abs(vol['pct']):.2f}%", pt)
-                    + kv("量比（今日÷5 日均量）", f"<b class='tw-num'>{vol['ratio']:.2f} 倍</b>",
-                         f"今日 {vol['lots']:,}／均量 {vol['avg5_lots']:,} 張")
+                    + tw_chip(f"{arrow_of(vol['pct'])} {abs(vol['pct']):.2f}%", pt)
+                    + kv("量比", f"<b class='tw-num'>{vol['ratio']:.2f} 倍</b>",
+                         f"今日 {vol['lots']:,}／5 日均 {vol['avg5_lots']:,} 張")
                     + (tw_badge("🔥 主力異常爆量進場（領先新聞訊號）", "bull") if vol["hot"] else ""))
             tiles.append(tile("⚡ 即時量價", body, t, foot=f"成交 {esc(when)}｜{esc(vol['source'])}"))
         else:
@@ -3543,7 +3543,7 @@ def home_live_block(positions: dict[str, dict], watch: list[str]) -> None:
     fee_note = "已預扣賣出手續費與證交稅（券商：" + esc(fee_rule()["label"]) + "）"
     hero = tile("💼 預估淨損益",
                 f"<div class='tw-big tw-num {tcls(nt)}'>{net:+,.0f}<span style='font-size:.45em;opacity:.7'> 元</span></div>"
-                + (chip(f"{arrow_of(net)} {abs(net / cost * 100):.2f}%", nt) if cost else "")
+                + (tw_chip(f"{arrow_of(net)} {abs(net / cost * 100):.2f}%", nt) if cost else "")
                 + f"<div class='tw-note'>{fee_note}</div>", nt, "span2 hero")
     tiles = [hero,
              tile("總投入成本", f"<div class='tw-mid tw-num'>{cost:,.0f}</div><div class='tw-label'>元</div>"),
@@ -3568,7 +3568,7 @@ def stock_live_block(symbol: str) -> None:
             hero = tile("💰 即時預估淨損益",
                         f"<div class='tw-big tw-num {tcls(nt)}'>{c['net']:+,.0f}"
                         f"<span style='font-size:.45em;opacity:.7'> 元</span></div>"
-                        + chip(f"{arrow_of(c['net_pct'])} {abs(c['net_pct']):.2f}%", nt)
+                        + tw_chip(f"{arrow_of(c['net_pct'])} {abs(c['net_pct']):.2f}%", nt)
                         + "<div class='tw-note'>已預扣賣出手續費與證交稅（券商：" + esc(fee_rule()["label"]) + "）</div>",
                         nt, "span2 hero")
             st.markdown(bento([
@@ -4636,7 +4636,7 @@ def page_stock() -> None:
     hero = tile(f"{esc(name)} · {esc(symbol)}",
                 f"<div class='tw-label'>最新收盤價（資料日期 {full.index[-1]:%Y-%m-%d}）</div>"
                 f"<div class='tw-big tw-num {tcls(qt)}' style='font-size:2.85rem'>{last['Close']:,.2f}</div>"
-                + chip(f"{arrow} {abs(change):,.2f}<span style='opacity:.45'>｜</span>{arrow} {abs(pct):.2f}%", qt)
+                + tw_chip(f"{arrow} {abs(change):,.2f}<span style='opacity:.45'>｜</span>{arrow} {abs(pct):.2f}%", qt)
                 + "<div class='tw-label' style='margin-top:.2rem'>漲跌金額｜漲跌幅（較前一交易日）</div>",
                 qt, "span2 row2 hero")
     st.markdown(bento([  # Hero 報價看板：收盤價最大，右側四格為關鍵價位與量能（皆為既有計算結果）
