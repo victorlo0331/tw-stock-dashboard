@@ -29,11 +29,20 @@
   （UI 位置、免費官方資料來源、計算公式、防呆機制），並在同一流程切換為 Skill 2 審查後，只為通過項目產出完整施工指令。
 - `/skill-scout`（Skill 4 AI 工具與 Skill 獵人）：依技術棧推薦 3～4 個實用 Skill／自動化工作流（只推薦不安裝）。
 - `/plan-auditor`（Skill 2 首席風控與架構審核官，最高權限最終守門員）：同時審查 Skill 5 的所有新功能架構與 Skill 4 推薦的新 Skill／工具，
-  給出資安判定（✅／⚠️／❌）、API 額度與速度風險、等級（P0／P1／P2／REJECT）、施工優先順序與完整施工指令。
+  給出資安判定（✅／⚠️／❌）、API 額度與速度風險、等級（P0／P1／P2／REJECT）、風險級別（🟢／🟡／🔴）、施工優先順序與完整施工指令。
 - 建議執行順序：`/quant-advisor` → `/monthly-optimizer` → `/feature-architect` → `/skill-scout` → `/plan-auditor`。
 - **鐵律：任何新功能架構、新 Skill、hook、MCP Server、第三方套件或 GitHub Action，都必須先經 `/plan-auditor` 資安審查通過（非 REJECT）才能實裝**；
   審查重點包含 Secrets、Supabase RLS、Google OAuth、是否讀取 `SUPABASE_KEY`／`GEMINI_API_KEY`／`GMAIL_APP_PASSWORD` 等敏感環境變數、
   是否引入未驗證的第三方依賴或外部連線、是否遵守最小權限原則。
+- **🚦 三級風險自動放行制（Risk-Tiered Auto-Approval）**：同時符合多級取最高，有疑慮往上一級判。
+  - 🟢 **Level 1 低風險（自動核准、免問直接施工）**：純視覺排版美化（`taste-skill`）、微互動動畫與間距微調（`emil-design-eng`）、
+    UI 文字說明調整、純本地記憶體／Session 快取優化。必須**同時**：不涉及任何 API 金鑰／Secrets、不更動 Supabase 資料表結構或 RLS、
+    不新增外部第三方網路請求（含 CDN）與套件、`unsafe_allow_html` 只輸出固定字串或已 `html.escape` 的值、不改變計算結果與網址參數同步。
+  - 🟡 **Level 2 中風險（檢查後施工）**：新增免費官方 Open Data 端點、新增 Python 套件、修改核心計算邏輯、新增唯讀 GitHub Action；
+    施工前檢查 API 限流、快取 TTL／`max_entries`、記憶體與失敗降級，結果寫進回覆，不需停下詢問。
+  - 🔴 **Level 3 高風險（強制攔截人工確認）**：Secrets／`.env`／金鑰、Supabase RLS 或資料表結構、Google OAuth 登入流程、
+    外部未知來源腳本、hook、MCP Server、有寫入權限或會讀取 Secrets 的 GitHub Action；必須先列出風險並取得使用者明確確認。
+  - 自動放行只省掉「等待確認」，**不豁免**本檔其他規範（同步更新手冊、金鑰不可寫死、不在本機 `streamlit run`、不得 `--no-verify`、commit 並 push）。
 - **每週一台灣時間 09:00**，GitHub Actions（`.github/workflows/weekly_review.yml`，UTC `0 1 * * 1`）執行 `weekly_review.py`，
   以 Gemini 依序扮演五個角色產生《每週網站主動研發設計與資安驗收報告》寄到 `GMAIL_USER`（可 `workflow_dispatch` 手動執行）；
   只送程式大綱與手冊、不修改任何檔案。舊的每月體檢（`monthly_review.py`／`.yml`）已移除，避免重複排程。
