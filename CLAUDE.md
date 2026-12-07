@@ -43,6 +43,7 @@
   新電腦需執行一次 `git config core.hooksPath .githooks` 啟用。**不得用 `--no-verify` 略過**，除非使用者明確要求。
 - `/secret-leak-detector`：commit 前人工判讀版金鑰掃描；`/sync-manual-auditor`：修改功能後比對 `USER_MANUAL`／`MANUAL_TIPS` 是否同步。
 - `.github/workflows/api_health.yml`（`api_health.py`）：每週日 UTC 12:00 Ping 證交所／櫃買／yfinance／Supabase／Gemini，日誌不得印出任何金鑰或 Header。
+- `.github/workflows/tdcc_weekly.yml`（`tdcc_snapshot.py`）：每週六 UTC 04:00（週一 02:00 補抓）存集保戶股權分散表快照到 `data/tdcc/`，累積千張大戶／散戶比歷史；不需 Secrets，`contents: write` 只用來 commit `data/tdcc/`。網站只讀 repo 內快照，不即時連 TDCC。
 
 ## 7. 已安裝的外部開發 Skill（`.claude/skills/`，皆經首席風控審核後安裝）
 | Skill | 來源 | 審核 | 限制 |

@@ -47,6 +47,7 @@ def _fresh_module(mod):
 
 ms = _fresh_module(ms)
 mc = _fresh_module(mc)
+fh = _fresh_module(fh)  # 新增融資融券、月營收、集保等函式後，避免 Cloud 沿用舊版 firsthand 模組
 
 # 台股習慣：上漲紅、下跌綠
 UP_COLOR = "#e53935"
@@ -2202,7 +2203,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
 3. **深度分析**：在自選股清單按「分析」或看板上的「🔎 深入分析此股」，進入 **📈 個股深度分析工作區**。
 4. **看五個分頁**：
-   - 📊 **K 線圖與 AI 買賣點**：技術指標、買賣點、止盈／停損價位、💹 月營收動能與本益比河流圖（按鈕載入）與 AI 綜合解讀
+   - 📊 **K 線圖與 AI 買賣點**：技術指標、買賣點、止盈／停損價位、💹 月營收動能與本益比河流圖（按鈕載入）、📦 週集保千張大戶走勢與 AI 綜合解讀
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
@@ -2358,6 +2359,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 | 🔥 **盤中爆量異動** | 證交所 MIS 即時報價（`mis.twse.com.tw`）：成交價 `z`、當日累積成交張數 `v`、昨收 `y` | 15 秒快取 | 量比＝今日累積成交張數 ÷ 前 5 個交易日均量（Yahoo 日 K）；**量比 > 1.8 且現價高於昨收** → 「🔥 主力異常爆量進場（領先新聞訊號）」 |
 | ⚠️ **內部人申報賣股預警** | 證交所 `t187ap12_L`／櫃買 `mopsfin_t187ap12_O` 內部人持股轉讓事前申報 | 每 30 分鐘 | 持股或自選股的董監、大股東申報轉讓時亮紅色警示，顯示申報人、轉讓張數、方式與有效期間 |
 | 💳 **融資融券（資券籌碼）** | 證交所 `MI_MARGN` 融資融券彙總（上市）／櫃買融資融券餘額（上櫃），取最近 4 個交易日 | 盤後約 21:00 公布；當日 30 分鐘重查、過去日期快取 1 天 | 顯示最新一日融資餘額、融券餘額、**券資比**與近 3 日融資／融券增減（張）；判讀規則見下方。不能融資融券的標的（例如全額交割股、部分 ETF）或查無資料時整段自動隱藏 |
+| 📦 **週集保（大戶籌碼集中度）** | 集保結算所「集保戶股權分散表」開放資料；官方只提供最新一週，由 GitHub Actions 每週存一份快照到 repo 的 `data/tdcc/` 累積歷史（最多保留 52 週） | 每週五資料日、週六公布；排程每週六台灣時間 12:00 抓取、週一 10:00 補抓 | 顯示最新一週千張大戶持股比、散戶（≤10 張）持股比與較前一週的變化（百分點）；查無資料時顯示「週集保暫無資料」 |
 
 **判讀重點**
 - 📈 **法人連續買超＋爆量上漲，但新聞還沒報導** → 可能是領先訊號，留意是否有後續重訊。
@@ -2368,6 +2370,14 @@ USER_MANUAL: list[tuple[str, str]] = [
   - ⚠️ **散戶死槓套牢，斷頭多殺多風險高**（綠色）：收盤**跌破 MA20**、近 3 日跌幅 **> 5%**，且融資餘額**連續 3 日逆勢增加**。
   - 融券餘額為 0 時常見於停券期間（股東會、除權息前強制回補），此時券資比顯示 0%。
   - 首頁雷達的「異動訊號」欄也會列出 🔥 主力潛在軋空／⚠️ 融資斷頭風險；AI 分析與每日戰報同步納入融資融券資料。
+- 📦 **週集保**：**千張大戶持股比＝持股超過 1,000 張（1,000,001 股以上）的股數 ÷ 集保總股數 × 100**；
+  **散戶持股比＝10 張（10,000 股）以下的股數 ÷ 集保總股數 × 100**。個股第 1 分頁「📦 週集保千張大戶籌碼集中度」
+  以雙軸折線圖畫出最近 12 週走勢（左軸大戶、右軸散戶），並顯示千張大戶人數與總股東人數：
+  - 🔥 **主力集中沉澱**（紅色）：千張大戶比**連續 2 週上升**且 2 週累計 **> 0.5 個百分點**，散戶比 2 週累計**下降 > 0.5 個百分點**。
+  - ⚠️ **大戶棄船散戶接盤**（綠色）：千張大戶比**連續 3 週下降**且 3 週累計 **> 1.0 個百分點**，散戶比同期累計增加。
+  - 快照從 2026-12-04 這週開始累積：只有 1 週時只顯示數值與「資料累積中」提示，滿 2 週起顯示走勢圖，滿 3～4 週才可能出現燈號；
+    週與週之間缺漏（間隔超過 8 天）的區段不判斷燈號。
+  - 首頁雷達「異動訊號」欄同步列出 🔥 主力集中沉澱／⚠️ 大戶棄船；AI 分析也會讀入週集保數據（每日戰報不含週集保）。
 - 盤中量比只算到目前為止的累積成交量，開盤初期量比偏低屬正常。
 - 即時報價快取 15 秒；開啟頂部「🟢 開啟盤中 30 秒自動更新」後雷達每 30 秒自動刷新，
   未開啟時按個股雷達的 **🔄 更新即時報價** 或任何操作即重新讀取。
@@ -2454,6 +2464,7 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
 | `/secret-leak-detector` | Claude Code 指令 | 人工判讀版金鑰掃描：檢查暫存區（無暫存時看未暫存變更）與是否誤加入 `.streamlit/secrets.toml`、`.env`、憑證檔，逐筆列出遮蔽後內容與修正方式；金鑰若曾 push 需到服務後台撤銷重發 |
 | `/sync-manual-auditor` | Claude Code 指令 | 掃描 `git diff` 修改到的函式、門檻、公式、排程與指令，比對 `USER_MANUAL`／`MANUAL_TIPS`，列出遺漏／過時／幽靈功能並附建議修訂文字 |
 | 🩺 API 存活健檢（`.github/workflows/api_health.yml` 執行 `api_health.py`） | GitHub Action | **每週日台灣時間 20:00**（也可手動 Run workflow）輕量 Ping 證交所 OpenAPI、證交所 T86、櫃買 OpenAPI、yfinance、Supabase（Auth 健康檢查端點）與 Gemini（模型清單，不耗生成額度）；任一失敗 workflow 亮紅燈，GitHub 會寄失敗通知；日誌只印狀態碼與耗時，不印金鑰；未設定 Supabase／Gemini Secrets 時略過 |
+| 📦 週集保快照（`.github/workflows/tdcc_weekly.yml` 執行 `tdcc_snapshot.py`） | GitHub Action | **每週六台灣時間 12:00**、週一 10:00 補抓（也可手動 Run workflow）下載集保戶股權分散表，計算每檔千張大戶比、散戶比與人數，存成 `data/tdcc/資料日.csv` 並只 commit 這個資料夾；同一資料日已存在會略過，超過 52 週的舊檔自動刪除；不需要任何 Secrets |
 | 🎨 `design-taste-frontend` | 外部 Skill（`Leonxlnx/taste-skill`） | 視覺設計美學原則（排版一致、邊界對齊、微互動、避免模板感）；已移除原檔會執行外部腳本的 hook，只在輸入 `/design-taste-frontend` 時載入，僅作參考 |
 | ✨ `emil-design-eng` | 外部 Skill（`emilkowalski/skills`） | Emil Kowalski 設計工程與微互動規範（按壓回饋、動畫時長與緩動曲線、減少動態效果）；純指引 |
 | 🎭 `playwright-cli` | 外部 Skill（`microsoft/playwright-cli`） | 自動化瀏覽器驗收與截圖：只測試部署在 Streamlit Cloud 的網站；CLI 只裝在開發者本機（不進 `requirements.txt`）；不連使用者自己的瀏覽器、不讀取或儲存 Cookie；截圖與快照存到已忽略的 `test-results/`、`.playwright-cli/`，不會上傳 |
@@ -2873,6 +2884,79 @@ def render_valuation_river(symbol: str, full: pd.DataFrame) -> None:
                f"（本益比以近 4 季 EPS 計算），{base_name}＝每日收盤 ÷ {unit}。河流帶僅供評價位置參考，不構成投資建議。")
 
 
+TDCC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "tdcc")  # 每週快照（tdcc_snapshot.py）
+TDCC_WEEKS = 12  # 圖表與訊號取最近 12 週
+
+
+def fetch_tdcc_distribution(symbol: str) -> pd.DataFrame:
+    """讀取 repo 內 data/tdcc/ 最近 TDCC_WEEKS 週快照中這檔股票的千張大戶比、散戶比與股東人數（不連網）。
+    快照檔名清單一併作為快取鍵：GitHub Actions 推入新的一週後立即生效。"""
+    try:
+        files = tuple(sorted(f for f in os.listdir(TDCC_DIR) if re.fullmatch(r"\d{8}\.csv", f))[-TDCC_WEEKS:])
+    except OSError:
+        return pd.DataFrame()
+    return _read_tdcc(symbol.split(".")[0].upper(), TDCC_DIR, files)
+
+
+@st.cache_data(ttl=86400, max_entries=100, show_spinner=False)
+def _read_tdcc(code: str, folder: str, files: tuple[str, ...]) -> pd.DataFrame:
+    rows = []
+    for f in files:
+        with open(os.path.join(folder, f), encoding="utf-8") as fp:
+            for line in fp:
+                if line.startswith(code + ","):
+                    c, big, retail, holders, big_holders = line.strip().split(",")
+                    rows.append({"date": pd.Timestamp(f[:8]), "big": float(big), "retail": float(retail),
+                                 "holders": int(holders), "big_holders": int(big_holders)})
+                    break
+    return pd.DataFrame(rows).set_index("date").sort_index() if rows else pd.DataFrame()
+
+
+def tdcc_summary(symbol: str) -> dict | None:
+    try:
+        return fh.tdcc_signal(fetch_tdcc_distribution(symbol))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def render_tdcc_chart(symbol: str) -> None:
+    """📦 週集保千張大戶 vs 散戶持股比雙軸走勢圖（第 1 分頁）。"""
+    st.subheader("📦 週集保千張大戶籌碼集中度")
+    df = fetch_tdcc_distribution(symbol)
+    t = fh.tdcc_signal(df)
+    if not t:
+        st.info("週集保暫無資料（此代號不在集保快照中，或快照尚未建立）。")
+        return
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(f"千張大戶持股比（{t['date']}）", f"{t['big']:.2f}%",
+              f"{t['d_big']:+.2f} 個百分點（週）" if t["d_big"] is not None else None, delta_color="inverse")
+    c2.metric("散戶（≤10 張）持股比", f"{t['retail']:.2f}%",
+              f"{t['d_retail']:+.2f} 個百分點（週）" if t["d_retail"] is not None else None, delta_color="inverse")
+    c3.metric("千張大戶人數", f"{t['big_holders']:,} 人")
+    c4.metric("總股東人數", f"{t['holders']:,} 人")
+    if t["concentrate"]:
+        st.markdown(":red-badge[🔥 主力集中沉澱] 千張大戶比連續 2 週上升且累計 > 0.5 個百分點，散戶比累計下降 > 0.5 個百分點")
+    if t["abandon"]:
+        st.markdown(":green-badge[⚠️ 大戶棄船散戶接盤] 千張大戶比連續 3 週下降且累計 > 1.0 個百分點，散戶比同期增加")
+    if len(df) < 2:
+        st.info(f"📈 週集保資料累積中：目前只有 {len(df)} 週（{t['date']}），每週六自動新增一週，滿 2 週起顯示走勢、"
+                "3～4 週後可判斷燈號。")
+        return
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Scatter(x=df.index, y=df["big"], name="千張大戶持股比", mode="lines+markers",
+                             line=dict(color=UP_COLOR, width=2.5)), secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["retail"], name="散戶（≤10 張）持股比", mode="lines+markers",
+                             line=dict(color=DOWN_COLOR, width=2.5)), secondary_y=True)
+    fig.update_layout(title=f"📦 近 {len(df)} 週集保籌碼：千張大戶（左軸）vs 散戶（右軸）", height=360,
+                      hovermode="x unified", margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.2))
+    fig.update_yaxes(title_text="千張大戶（%）", ticksuffix="%", secondary_y=False)
+    fig.update_yaxes(title_text="散戶（%）", ticksuffix="%", secondary_y=True)
+    st.plotly_chart(fig, width="stretch")
+    st.caption("資料來源：集保結算所集保戶股權分散表（每週五資料日），由 GitHub Actions 每週存一份快照累積；"
+               "千張大戶＝持股超過 1,000 張（1,000,001 股以上），散戶＝10 張（10,000 股）以下，比例以集保庫存股數計算。"
+               "中間缺週時不判斷燈號。")
+
+
 def insti_summary(symbol: str) -> dict | None:
     code = symbol.split(".")[0]
     if symbol.endswith(".TWO"):  # 上櫃：OpenAPI 只有最新一日
@@ -2938,14 +3022,16 @@ def firsthand_data(symbol: str, rt_map: dict[str, dict] | None = None) -> dict:
     mat = material.get(code, [])
     filings = [] if mat else recent_filings(symbol, load_name(symbol))  # 當日無官方重訊 → 近 7 天公告新聞補齊
     return {"material": mat, "filings": filings, "insider": insider.get(code, []),
-            "insti": insti_summary(symbol), "vol": vol, "margin": margin_summary(symbol, full), "errors": m_err + i_err}
+            "insti": insti_summary(symbol), "vol": vol, "margin": margin_summary(symbol, full), "tdcc": tdcc_summary(symbol),
+            "errors": m_err + i_err}
 
 
 def firsthand_block(symbol: str, name: str, fd: dict | None = None) -> str:
     fd = fd or firsthand_data(symbol)
     block = fh.firsthand_lines(name, symbol, fd["material"], fd["insti"], fd["insider"], fd["vol"], fd["filings"])
     margin = f"\n- 💳 融資融券：{fh.margin_text(fd['margin'])}" if fd.get("margin") else ""
-    return block + margin
+    tdcc = f"\n- 📦 週集保：{fh.tdcc_text(fd['tdcc'])}" if fd.get("tdcc") else ""
+    return block + margin + tdcc
 
 
 def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
@@ -2965,6 +3051,8 @@ def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
         parts.append("⚠️ 內部人申報賣股：" + "；".join(fh.insider_text(i) for i in fd["insider"][:2]))
     if fd.get("margin"):
         parts.append("融資融券：" + fh.margin_text(fd["margin"]))
+    if fd.get("tdcc"):
+        parts.append("週集保：" + fh.tdcc_text(fd["tdcc"]))
     return f"- {load_name(symbol)}（{symbol}）：" + ("｜".join(parts) or "查無第一手資料")
 
 
@@ -3006,6 +3094,14 @@ def render_firsthand_radar(fd: dict) -> None:
                 st.markdown(":red-badge[🔥 主力潛在軋空行情] 券資比 > 30%、站上 MA20，且連續 3 日資減券增或資券同增")
             if mg["margin_call"]:
                 st.markdown(":green-badge[⚠️ 散戶死槓套牢，斷頭多殺多風險高] 跌破 MA20、3 日跌幅 > 5%，融資卻連續 3 日逆勢增加")
+        if td := fd.get("tdcc"):
+            chg = f"（週 {td['d_big']:+.2f}）" if td["d_big"] is not None else ""
+            st.markdown(f"📦 **週集保（{td['date']}）**：千張大戶 **{td['big']:.2f}%**{chg}、散戶 {td['retail']:.2f}%"
+                        + (f"（週 {td['d_retail']:+.2f}）" if td["d_retail"] is not None else "")
+                        + (" :red-badge[🔥 主力集中沉澱]" if td["concentrate"] else "")
+                        + (" :green-badge[⚠️ 大戶棄船散戶接盤]" if td["abandon"] else ""))
+        else:
+            st.caption("📦 週集保暫無資料")
         if fd["material"]:
             for m in fd["material"][:5]:
                 st.markdown(f":blue-badge[🏛️ 官方源頭公告] {md_escape(m['title'])} "
@@ -3053,6 +3149,10 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 signal.append("🔥 主力潛在軋空")
             if mg and mg["margin_call"]:
                 signal.append("⚠️ 融資斷頭風險")
+            if (td := fd.get("tdcc")) and td["concentrate"]:
+                signal.append("🔥 主力集中沉澱")
+            if td and td["abandon"]:
+                signal.append("⚠️ 大戶棄船")
             rows.append({
                 "股票": f"{load_name(sym)}({sym.split('.')[0]})",
                 "外資(1日,張)": ins.get("foreign_1d"), "投信(1日,張)": ins.get("trust_1d"),
@@ -4373,6 +4473,7 @@ def page_stock() -> None:
             fig.update_yaxes(range=[0, 100], row=3, col=1)
             st.plotly_chart(fig, width="stretch")
             render_valuation_river(symbol, full)
+            render_tdcc_chart(symbol)
 
             # =====================================================================
             # 新聞波動雷達

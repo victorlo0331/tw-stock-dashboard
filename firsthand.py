@@ -427,3 +427,48 @@ def fetch_pe_month(code: str, year: int, month: int, otc: bool = False) -> list[
         out.append((day, pe if pe and pe > 0 else None, pb if pb and pb > 0 else None))
     return out
 
+
+# ---------------------------------------------------------------------
+# ⑦ 集保戶股權分散表（每週快照，data/tdcc/）：千張大戶比與散戶比趨勢
+# ---------------------------------------------------------------------
+TDCC_UP, TDCC_UP_SUM = 2, 0.5      # 🔥 主力集中沉澱：連續 2 週大戶比上升，2 週累計 > +0.5 個百分點，且散戶比累計 < −0.5
+TDCC_DOWN, TDCC_DOWN_SUM = 3, 1.0  # ⚠️ 大戶棄船：連續 3 週大戶比下降，3 週累計 < −1.0 個百分點，且散戶比累計增加
+
+
+def tdcc_signal(df: pd.DataFrame) -> dict | None:
+    """df：由舊到新、index 為資料日的週快照（big、retail、holders、big_holders）。
+    週與週之間相隔超過 8 天（中間缺週）時，該段不判斷訊號。"""
+    if df is None or df.empty:
+        return None
+    last = df.iloc[-1]
+    out = {"date": df.index[-1].strftime("%Y-%m-%d"), "weeks": len(df), "big": float(last["big"]),
+           "retail": float(last["retail"]), "holders": int(last["holders"]), "big_holders": int(last["big_holders"]),
+           "d_big": None, "d_retail": None, "concentrate": False, "abandon": False}
+    if len(df) < 2:
+        return out
+    db, dr = df["big"].diff(), df["retail"].diff()
+    gap_ok = df.index.to_series().diff().dt.days.le(8)
+    out["d_big"], out["d_retail"] = float(db.iloc[-1]), float(dr.iloc[-1])
+
+    def window(n: int) -> bool:
+        return len(df) > n and bool(gap_ok.iloc[-n:].all())
+
+    if window(TDCC_UP):
+        b, r = db.iloc[-TDCC_UP:], dr.iloc[-TDCC_UP:]
+        out["concentrate"] = bool((b > 0).all() and b.sum() > TDCC_UP_SUM and r.sum() < -TDCC_UP_SUM)
+    if window(TDCC_DOWN):
+        b, r = db.iloc[-TDCC_DOWN:], dr.iloc[-TDCC_DOWN:]
+        out["abandon"] = bool((b < 0).all() and b.sum() < -TDCC_DOWN_SUM and r.sum() > 0)
+    return out
+
+
+def tdcc_text(t: dict) -> str:
+    s = f"千張大戶持股比 {t['big']:.2f}%、散戶（≤10 張）持股比 {t['retail']:.2f}%、股東 {t['holders']:,} 人"
+    if t["d_big"] is not None:
+        s += f"（較前一週 大戶 {t['d_big']:+.2f}、散戶 {t['d_retail']:+.2f} 個百分點）"
+    if t["concentrate"]:
+        s += "｜🔥 主力集中沉澱"
+    if t["abandon"]:
+        s += "｜⚠️ 大戶棄船散戶接盤"
+    return s + f"（集保 {t['date']}，已累積 {t['weeks']} 週）"
+
