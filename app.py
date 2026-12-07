@@ -225,7 +225,7 @@ THEME_CSS = """<style>
 .tw-kv{display:flex;align-items:baseline;justify-content:space-between;gap:.6rem;font-size:.86rem;
   padding:.34rem 0;border-top:1px dashed var(--tw-line)}
 .tw-kv:first-of-type{border-top:0}
-.tw-kv>span:first-child{opacity:.72}
+.tw-kv>span:first-child{opacity:.72;white-space:nowrap;flex-shrink:0}
 .tw-kv b{font-weight:650}
 .tw-kv small{display:block;text-align:right;font-size:.72rem;opacity:.6;font-weight:400}
 .tw-foot{font-size:.72rem;opacity:.55;margin-top:.5rem;line-height:1.4}
@@ -1508,10 +1508,11 @@ def palette_css(pal: dict) -> str:
 [data-testid="stApp"] :is(input,textarea)::placeholder{{color:color-mix(in srgb,var(--text-primary) 45%,transparent)!important;
   -webkit-text-fill-color:color-mix(in srgb,var(--text-primary) 45%,transparent)!important}}
 .react-aria-ComboBox button,[data-testid="stDateInput"] button{{color:var(--text-primary)!important}}
+[data-testid="stSelectboxVirtualDropdown"],[data-testid="stMultiSelectVirtualDropdown"],
 .react-aria-Popover,.react-aria-Popover [role="listbox"],.react-aria-Popover [role="dialog"]{{
   background-color:var(--bg-card)!important;color:var(--text-primary)!important;border-color:var(--tw-line)!important}}
-.react-aria-Popover [role="option"]{{color:var(--text-primary)!important}}
-.react-aria-Popover [role="option"]:is([data-focused],[data-hovered],[data-selected]){{
+[role="listbox"] [role="option"]{{color:var(--text-primary)!important}}
+[role="listbox"] [role="option"]:is([data-focused],[data-hovered],[data-selected],[aria-selected="true"]){{
   background-color:color-mix(in srgb,var(--text-primary) 12%,transparent)!important}}
 [data-testid="stRadioOption"]:not(:has(input:checked))>div>div:first-child:not([data-testid]){{
   background-color:var(--bg-card)!important;border-color:var(--tw-line-hover)!important}}
