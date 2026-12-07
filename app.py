@@ -1,5 +1,6 @@
 """台股新聞波動雷達 + AI 買賣點分析系統。"""
 
+import importlib
 import json
 import math
 import os
@@ -22,6 +23,12 @@ import cloud
 import firsthand as fh
 import market_scan as ms
 import scenarios as mc
+
+# Streamlit Cloud 熱更新時，app.py 會重跑但 sys.modules 可能仍是舊版 backtest（缺少新屬性 → AttributeError）；
+# 版本不符就強制重新載入。
+BT_API_VERSION = 2
+if getattr(bt, "API_VERSION", None) != BT_API_VERSION:
+    bt = importlib.reload(bt)
 
 
 def _fresh_module(mod):

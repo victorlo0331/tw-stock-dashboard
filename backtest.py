@@ -19,6 +19,7 @@ import pandas as pd
 BuyFn = Callable[[float, float], tuple[int, int]]   # (可用現金, 價格) → (股數, 含手續費總成本)
 SellFn = Callable[[int, float], int]                # (股數, 價格) → 扣手續費與證交稅後實拿
 
+API_VERSION = 2    # 介面版本：app.py 發現已載入的舊版模組時會強制重新載入（避免熱更新沿用舊模組）
 WF_PERIOD = 20     # 每 20 個交易日（約 1 個月）重新判斷一次
 WF_LOOKBACK = 60   # 決策時回顧過去 60 個交易日
 
