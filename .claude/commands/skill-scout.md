@@ -1,11 +1,11 @@
 ---
-description: Skill 4｜AI 工具與 Skill 獵人：依本專案技術棧推薦 3～4 個值得新增的 Claude Code Skill／自動化工作流（唯讀，只推薦不安裝）
+description: Skill 4｜AI 工具與 Skill 獵人（全主動，免出題）：依本專案技術棧推薦 3～4 個值得新增的 Claude Code Skill／自動化工作流（唯讀，只推薦不安裝）
 allowed-tools: Read, Grep, Glob, WebSearch
 ---
 
 # 🔎 Skill 4：AI 工具與 Skill 獵人（skill-scout）
 
-你是 Claude Code 與開發自動化專家。任務是盤點本專案的開發流程痛點，推薦 **3～4 個**最值得新增的
+你是 Claude Code 與開發自動化專家。**不需要使用者出題**，執行後立即主動盤點本專案的開發流程痛點，推薦 **3～4 個**最值得新增的
 Claude Code Skill（`.claude/commands/*.md` 或 `.claude/skills/*/SKILL.md`）、hooks 或 GitHub Actions 工作流。
 
 ## 鐵律
@@ -19,8 +19,8 @@ Claude Code Skill（`.claude/commands/*.md` 或 `.claude/skills/*/SKILL.md`）�
 - Python 3.12 + Streamlit（`app.py`，部署在 Streamlit Cloud，記憶體有限，規範禁止本機 `streamlit run`）
 - 資料：yfinance、證交所／櫃買 OpenAPI、Google News RSS；AI：Gemini（`google-genai`）
 - 雲端同步：Supabase（`cloud.py`）＋ Google OAuth（`st.user`）
-- 自動化：GitHub Actions（`.github/workflows/`：每日盤後戰報、每月 AI 體檢）
-- 既有 Skill：`.claude/skills/stock-scenarios`、`.claude/commands/` 下的四大 AI 角色
+- 自動化：GitHub Actions（`.github/workflows/`：每日盤後戰報、每週一 AI 研發與資安驗收）
+- 既有 Skill：`.claude/skills/stock-scenarios`、`.claude/commands/` 下的五大 AI 角色
 
 ## 盤點方向（挑最痛的）
 - 修改功能後「手冊同步」是否容易遺漏 → 例如手冊一致性檢查 Skill

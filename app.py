@@ -2406,29 +2406,32 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
 
 ⚠️ **免責聲明**：本系統所有數據、模擬與 AI 分析僅供投資研究參考，不構成任何投資建議；投資前請自行判斷並承擔風險。
 """),
-    ("🔟 AI 顧問團與每月體檢信", """
-本專案內建「四大 AI 角色協作機制」，持續找出網站的分析盲點與改善方向；**四個角色都只做唯讀分析，不會修改網站程式碼**。
+    ("🔟 AI 研發顧問團與每週驗收信", """
+本專案內建「全主動五大 AI 角色研發與資安審核顧問團」，**不需要你出題或提案**，會主動找出網站的分析盲點、體驗問題與新功能機會；
+**五個角色都只做唯讀分析，不會修改網站程式碼**。
 
-**👥 四大 AI 角色（Claude Code 自訂指令，放在 `.claude/commands/`）**
+**👥 五大 AI 角色（Claude Code 自訂指令，放在 `.claude/commands/`）**
 | 指令 | 角色 | 做什麼 |
 |---|---|---|
-| `/quant-advisor` | Skill 3｜資深台股投研顧問 | 從技術派、籌碼派、基本面估值派、總經與資金輪動派四個維度打分，找出判斷邏輯單薄之處，列出最該補齊的 3 個專業判斷模型 |
-| `/monthly-optimizer` | Skill 1｜產品進化顧問 | 結合投研建議與現有介面，提出 4 個具體可落地的網頁優化方案（含介面設計、技術實作、效能影響、手冊更新章節） |
-| `/skill-scout` | Skill 4｜AI 工具與 Skill 獵人 | 依本專案技術棧推薦 3～4 個實用 Skill／自動化工具，說明用途、痛點與預估權限需求（只推薦不安裝） |
-| `/plan-auditor` | Skill 2｜首席風控與架構審核官 | **雙重最終守門員**：同時審查網頁方案與新 Skill／工具，給出資安判定、穩定性與免費額度風險、等級與施工指令 |
+| `/quant-advisor` | Skill 3｜資深台股投研顧問 | 從技術派、籌碼派（大戶千張持股比／分點主力／融資券）、基本面估值派（月營收 YoY／本益比河流圖／毛利率）、總經輪動派四個維度打分，列出最該補齊的 3 個專業判斷模型 |
+| `/monthly-optimizer` | Skill 1｜產品進化顧問 | 巡檢現有介面與功能，提出 3～4 個提升實用性與操作流暢度的優化方向 |
+| `/feature-architect` | Skill 5｜主動式新功能架構設計師 | 吸收投研與體驗巡檢的發現，主動設計 2～3 個全新功能架構藍圖（UI 位置、免費官方資料來源、計算公式、防呆機制），並在同一流程切換為首席風控官審查，只為通過的設計產出完整施工指令 |
+| `/skill-scout` | Skill 4｜AI 工具與 Skill 獵人 | 依本專案技術棧推薦 3～4 個實用 Skill／自動化工作流，說明用途、痛點與所需權限（只推薦不安裝） |
+| `/plan-auditor` | Skill 2｜首席風控與架構審核官 | **最高權限最終守門員**：同時審查所有新功能架構與推薦的新 Skill／工具 |
 
-- 建議在 Claude Code 依序執行：`/quant-advisor` → `/monthly-optimizer` → `/skill-scout` → `/plan-auditor`。
-- **資安判定**：✅ 安全通過／⚠️ 需設防限制／❌ 資安駁回。網頁方案檢查 Supabase RLS、Google 登入與 Secrets 防護；
+- 建議在 Claude Code 依序執行：`/quant-advisor` → `/monthly-optimizer` → `/feature-architect` → `/skill-scout` → `/plan-auditor`。
+- **資安判定**：✅ 安全通過／⚠️ 需設防限制／❌ 資安駁回。新功能檢查 Secrets、Supabase RLS、Google 登入與第三方套件風險；
   每個新 Skill／工具檢查是否讀取 `SUPABASE_KEY`、`GEMINI_API_KEY`、`GMAIL_APP_PASSWORD` 等敏感環境變數、
-  是否引入未驗證的第三方套件或外部連線、是否遵守最小權限原則。
-- **重要等級**：P0 緊急安全／P1 高價值實用／P2 體驗微調／REJECT 駁回，並排出施工順序；通過審核的項目附上可直接複製貼給 Claude Code 的施工指令。
-- 🔒 **鐵律：所有推薦的新 Skill、外部工具或套件，都必須先經首席風控審核官資安審查通過（非 REJECT）才能實裝。**
+  是否引入未驗證的第三方套件或外部連線、是否遵守最小權限原則。另評估 API 免費額度與載入速度風險。
+- **重要等級**：P0 緊急安全／P1 高價值實用／P2 體驗微調／REJECT 駁回，並排出施工優先順序；通過審核的項目附上可直接複製貼給 Claude Code 的完整施工指令。
+- 🔒 **鐵律：所有新功能架構與推薦的新 Skill、外部工具或套件，都必須先經首席風控審核官資安審查通過（非 REJECT）才能實裝。**
 
-**📬 每月 1 號自動體檢信**
-- GitHub Actions（`.github/workflows/monthly_review.yml` 執行 `monthly_review.py`）於**每月 1 號台灣時間 09:00** 自動執行，
-  也可到 **Actions → Monthly AI Site Review → Run workflow** 隨時手動測試。
-- 用 Gemini 依序扮演四個角色，寄出「🩺 台股網站每月 AI 四合一體檢報告」到 `GMAIL_USER`（另設 `MAIL_TO` 變數可改寄其他信箱）：
-  **Part 1** 投研顧問知識派別缺口 → **Part 2** 4 個網頁優化方案 → **Part 3** Skill 獵人推薦清單 → **Part 4** 首席風控審核官對 Part 2 與 Part 3 的逐條總審。
+**📬 每週一自動驗收信**
+- GitHub Actions（`.github/workflows/weekly_review.yml` 執行 `weekly_review.py`）於**每週一台灣時間 09:00** 自動執行，
+  也可到 **Actions → Weekly AI Site Review → Run workflow** 隨時手動測試。
+- 用 Gemini 依序扮演五個角色自動接力，寄出「🩺 每週網站主動研發設計與資安驗收報告」到 `GMAIL_USER`（另設 `MAIL_TO` 變數可改寄其他信箱）：
+  **Part 1** 投研顧問知識派別缺口 → **Part 2** 產品進化顧問體驗優化建議 → **Part 3** 新功能架構設計師的 2～3 個新功能藍圖
+  → **Part 4** Skill 獵人推薦清單 → **Part 5** 首席風控審核官對 Part 3 與 Part 4 的逐條總審與完整施工指令。
 - 只把程式大綱（函式名稱與說明）、依賴清單、工作流、`CLAUDE.md` 與本使用手冊送給 Gemini，送出前會遮蔽疑似金鑰的字串；
   不讀取 Supabase、不修改任何檔案。某一部分 AI 產生失敗時，信中會標示該部分失敗，其餘照常寄出。
 - 使用與每日戰報相同的 GitHub Secrets：`GEMINI_API_KEY`、`GMAIL_USER`、`GMAIL_APP_PASSWORD`；未設定 Gemini Key 時只寄出設定提醒信。

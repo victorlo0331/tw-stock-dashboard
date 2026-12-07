@@ -1,4 +1,4 @@
 .venv/
 __pycache__/
 .streamlit/secrets.toml
-monthly_review_preview.html
+weekly_review_preview.html
