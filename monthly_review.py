@@ -1,0 +1,270 @@
+"""🩺 每月 1 號 AI 四合一網站體檢（GitHub Actions 執行），HTML 報告寄到 Gmail。
+
+唯讀分析：只讀取本專案的程式「大綱」（函式名稱與說明）與使用手冊文字，絕不修改任何檔案。
+依序呼叫 Gemini 扮演四個角色（與 .claude/commands/ 的四個 Skill 對應）：
+  Part 1｜資深台股投研顧問（quant-advisor）：分析知識派別缺口與 3 個最該補齊的判斷模型
+  Part 2｜產品進化顧問（monthly-optimizer）：轉化為 4 個具體網頁優化方案
+  Part 3｜AI 工具與 Skill 獵人（skill-scout）：推薦 3～4 個實用 Skill／工具
+  Part 4｜首席風控審核官（plan-auditor）：同時審查 Part 2 與 Part 3，評資安、穩定性、P0/P1/P2/REJECT 與施工指令
+
+環境變數（GitHub Secrets／Variables）：
+- GEMINI_API_KEY      Gemini API Key（必要；未設定時只寄出設定提醒信）
+- GEMINI_MODEL        選用，預設 gemini-3.5-flash（失敗自動改用備援模型）
+- GMAIL_USER          寄件與收件 Gmail 帳號
+- GMAIL_APP_PASSWORD  Gmail 應用程式密碼
+- MAIL_TO             選用，收件人（預設同 GMAIL_USER）
+- DRY_RUN             選用，設為 1 時不寄信，改把報告寫到 monthly_review_preview.html（本機預覽用）
+本腳本不讀取 SUPABASE_URL／SUPABASE_KEY；送給 Gemini 的內容只有程式大綱與手冊，並會先遮蔽疑似金鑰的字串。
+"""
+from __future__ import annotations
+
+import ast
+import html
+import os
+import re
+import smtplib
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+TW = timezone(timedelta(hours=8))
+SOURCE_FILES = ["app.py", "backtest.py", "scenarios.py", "market_scan.py", "firsthand.py", "cloud.py", "daily_alert.py"]
+FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
+SECRET_PATTERNS = [  # 送出前遮蔽：Google API Key、JWT（Supabase key）、sk- 開頭金鑰、Supabase 新版 sb_ 金鑰
+    r"AIza[0-9A-Za-z_\-]{30,}", r"eyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}",
+    r"sk-[0-9A-Za-z_\-]{20,}", r"sb_(?:secret|publishable)_[0-9A-Za-z_\-]{10,}",
+]
+
+
+# ---------------------------------------------------------------------
+# 1. 唯讀蒐集專案大綱
+# ---------------------------------------------------------------------
+def redact(text: str) -> str:
+    for p in SECRET_PATTERNS:
+        text = re.sub(p, "［已遮蔽］", text)
+    return text
+
+
+def file_outline(path: Path) -> str:
+    """一個 .py 檔的大綱：行數、頂層函式／類別的簽章與說明第一行（不含完整程式碼）。"""
+    src = path.read_text(encoding="utf-8")
+    lines = [f"### {path.name}（{src.count(chr(10)) + 1} 行）"]
+    mod_doc = ast.get_docstring(ast.parse(src))
+    if mod_doc:
+        lines.append("模組說明：" + mod_doc.strip().splitlines()[0])
+    for node in ast.parse(src).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            kind = "class" if isinstance(node, ast.ClassDef) else "def"
+            args = "" if kind == "class" else "(" + ", ".join(a.arg for a in node.args.args) + ")"
+            doc = (ast.get_docstring(node) or "").strip().splitlines()
+            deco = "".join(f"@{ast.unparse(d)} " for d in node.decorator_list)
+            lines.append(f"- {deco}{kind} {node.name}{args}" + (f"：{doc[0]}" if doc else ""))
+    return "\n".join(lines)
+
+
+def manual_text() -> str:
+    """app.py 的 USER_MANUAL（目前功能的權威說明）。"""
+    for node in ast.parse((ROOT / "app.py").read_text(encoding="utf-8")).body:
+        target = node.target if isinstance(node, ast.AnnAssign) else (node.targets[0] if isinstance(node, ast.Assign) else None)
+        if isinstance(target, ast.Name) and target.id == "USER_MANUAL" and node.value is not None:
+            return "\n\n".join(f"## {t}\n{b.strip()}" for t, b in ast.literal_eval(node.value))
+    return "（找不到 USER_MANUAL）"
+
+
+def project_digest() -> str:
+    parts = ["# 專案檔案大綱"]
+    parts += [file_outline(ROOT / f) for f in SOURCE_FILES if (ROOT / f).exists()]
+    parts.append("# 依賴套件\n" + "\n".join(
+        f"{p.name}：{', '.join(l.strip() for l in p.read_text(encoding='utf-8').splitlines() if l.strip())}"
+        for p in sorted(ROOT.glob("requirements*.txt"))))
+    wf = ROOT / ".github" / "workflows"
+    parts.append("# GitHub Actions 工作流\n" + "\n".join(
+        f"- {p.name}：" + next((l.strip("# ").strip() for l in p.read_text(encoding="utf-8").splitlines() if l.startswith("#")), "")
+        for p in sorted(wf.glob("*.yml"))))
+    skills = sorted((ROOT / ".claude").glob("commands/*.md")) + sorted((ROOT / ".claude").glob("skills/*/SKILL.md"))
+    parts.append("# 既有 Claude Code Skill\n" + "\n".join(f"- {p.relative_to(ROOT).as_posix()}" for p in skills))
+    claude_md = ROOT / "CLAUDE.md"
+    if claude_md.exists():
+        parts.append("# 開發規範 CLAUDE.md\n" + claude_md.read_text(encoding="utf-8"))
+    parts.append("# 使用手冊 USER_MANUAL（目前功能的完整說明）\n" + manual_text())
+    return redact("\n\n".join(parts))
+
+
+# ---------------------------------------------------------------------
+# 2. 四個角色的提示詞
+# ---------------------------------------------------------------------
+COMMON = """你在為一個 Python + Streamlit 台股分析網站做每月體檢（部署於 Streamlit Cloud，資料來自 yfinance、證交所／櫃買 OpenAPI、
+Google News；AI 用 Gemini；雲端同步用 Supabase + Google OAuth；自動化用 GitHub Actions）。
+規則：
+- 全文繁體中文（台灣慣用語）。只能根據下方「專案資料」判斷，提到現有功能時要寫出函式名稱或手冊章節當證據；沒有證據就寫「未找到」。
+- 直接輸出可嵌入 Email 的 HTML 片段（可用 <h3> <p> <ul> <li> <table> <tr> <th> <td> <b> <pre> <code>），
+  不要輸出 <html>、<head>、<body>、<script>、<style>，不要用 Markdown 或 ``` 程式碼圍欄。
+  表格請加 style="border-collapse:collapse;width:100%" 與 td/th style="border:1px solid #ddd;padding:6px;vertical-align:top"。
+- 不得要求把任何 API Key 寫進程式碼。"""
+
+ROLE_PROMPTS = {
+    1: ("資深台股投研顧問（quant-advisor）", """你是有 20 年經驗的台股投研顧問。
+任務：診斷這個網站在股市分析與買賣點判斷上「知識派別太少」的盲點。
+1. 輸出「四大派別覆蓋度健檢表」：技術派（型態／量價結構／ATR 波動）、籌碼派（大戶千張持股比／分點主力／融資券變化）、
+   基本面估值派（月營收 YoY／本益比河流圖／毛利率趨勢）、總經與資金輪動派；每派 0～5 分，列出目前已有（證據）與主要缺口。
+2. 列出「最該補齊的 3 個專業判斷模型」（依影響力排序），每個寫：解決的盲點、具體判斷公式與門檻、免費資料來源（是否需要金鑰、更新頻率）、
+   建議整合位置（函式／分頁）、風險與限制。
+3. 最後用 3～5 點寫「給產品進化顧問的交接摘要」。"""),
+    2: ("產品進化顧問（monthly-optimizer）", """你是熟悉 Streamlit 的資深產品經理兼工程師。
+任務：結合「Part 1 投研顧問建議」與現有網站介面，提出 4 個讓網頁更實用、更直覺、可直接施工的優化方案。
+先用一段話總結目前最大的 2 個使用痛點。每個方案用表格寫：方案名稱、對應投研建議、使用者價值、介面設計（頁面／分頁／元件，盡量不增加多餘開關）、
+技術實作（函式、資料來源、快取 ttl、預估行數）、新增依賴與外部連線（新套件／新 API／是否需要新金鑰）、效能影響（Streamlit Cloud 約 1 GB 記憶體）、
+需同步更新的使用手冊章節。方案不得破壞網址參數（wl、pos、cash、broker、bfee、budget、p）與 localStorage 同步，Supabase 只限登入使用者。
+最後附建議施工順序。"""),
+    3: ("AI 工具與 Skill 獵人（skill-scout）", """你是 Claude Code 與開發自動化專家。
+任務：依本專案技術棧與開發流程痛點（例如：修改功能後要同步更新手冊、禁止本機 streamlit run 只能語法檢查、外部 API 頻率限制、
+金鑰外洩防護、GitHub Actions 版本維護），推薦 3～4 個最值得新增的 Claude Code Skill（.claude/commands/*.md）、hook 或 GitHub Actions 工作流。
+每個推薦用表格寫：名稱與類型、用途、解決什麼痛點（附專案證據）、運作方式、預估權限需求（Read／Edit／Bash／網路、是否寫檔、是否接觸環境變數或 Secrets）、
+外部依賴（來源與版本，沒有寫「無」）、預期效益。優先推薦純提示詞型 Skill 與官方工具。
+結尾註明：「以上推薦須經首席風控審核官審查通過後才能實裝。」"""),
+    4: ("首席風控與架構審核官（plan-auditor）", """你是本專案的雙重最終守門員，絕不修改生產環境程式碼，只產出審核報告。
+任務：同時逐條審查「Part 2 的 4 個網頁方案」與「Part 3 推薦的每一個新 Skill／工具」。
+1. 先輸出「總審表」：#、來源（網頁方案／新 Skill）、項目、資安判定（✅ 安全通過／⚠️ 需設防限制／❌ 資安駁回）、穩定性與免費額度風險、
+   重要等級（P0 緊急安全／P1 高價值實用／P2 體驗微調／REJECT 駁回）、施工順序。
+2. 逐項審核意見：
+   - 網頁方案：Supabase RLS 與只限 st.user 登入讀寫、Google OAuth 不可繞過、Secrets 只能從 Streamlit Secrets／環境變數讀取或使用者輸入
+     （不可寫死、不可放進網址參數或 localStorage）、unsafe_allow_html 的 XSS 風險、是否破壞網址參數同步。
+   - 新 Skill／工具：是否會讀取或外洩 SUPABASE_KEY、GEMINI_API_KEY、GMAIL_APP_PASSWORD 等敏感環境變數或 .streamlit/secrets.toml；
+     是否引入未經驗證的第三方套件、MCP Server 或 GitHub Action（是否釘選版本）；外部網路連線風險；是否遵守最小權限原則（allowed-tools、Actions permissions）。
+   - 穩定性：載入速度、記憶體、yfinance／證交所／Gemini API 頻率限制與免費額度、失敗降級。
+3. 對每個非 REJECT 的項目，附上一段使用者可直接複製貼給 Claude Code 的施工指令（放在 <pre> 中），指令要包含具體檔案與功能、⚠️ 的防護條件，
+   以及「遵守 CLAUDE.md：同步更新 📖 系統使用手冊、金鑰不可寫死、不要在本機執行 streamlit run、完成後 git commit 並 push 到 origin main」。
+4. 最後一句話寫「本期最該先做的 1 件事」。"""),
+}
+
+
+def build_prompt(part: int, digest: str, prev: dict[int, str]) -> str:
+    ctx = {2: [1], 3: [], 4: [2, 3]}.get(part, [])
+    before = "".join(f"\n\n===== Part {k}｜{ROLE_PROMPTS[k][0]} 的輸出 =====\n{strip_tags(prev.get(k) or '（本部分產生失敗）')}"
+                     for k in ctx)
+    return f"{ROLE_PROMPTS[part][1]}{before}\n\n===== 專案資料（唯讀大綱，不含金鑰） =====\n{digest}"
+
+
+# ---------------------------------------------------------------------
+# 3. Gemini 與 HTML 清理
+# ---------------------------------------------------------------------
+def call_gemini(prompt: str, key: str) -> tuple[str | None, str]:
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=key)
+    models = list(dict.fromkeys([os.environ.get("GEMINI_MODEL", "").strip() or FALLBACK_MODELS[0], *FALLBACK_MODELS]))
+    for m in models:
+        for attempt in (1, 2):
+            try:
+                resp = client.models.generate_content(
+                    model=m, contents=prompt,
+                    config=types.GenerateContentConfig(system_instruction=COMMON, temperature=0.4))
+                text = (resp.text or "").strip()
+                if text:
+                    return text, m
+            except Exception as e:  # noqa: BLE001
+                print(f"Gemini {m} 第 {attempt} 次失敗：{type(e).__name__}: {e}")
+            time.sleep(5 * attempt)
+    return None, ""
+
+
+def sanitize(fragment: str) -> str:
+    """移除程式碼圍欄、script／style／iframe 與事件屬性，避免 AI 輸出夾帶可執行內容。"""
+    s = re.sub(r"^```(?:html)?\s*|\s*```$", "", fragment.strip())
+    s = re.sub(r"(?is)<(script|style|iframe|object|embed|form)\b.*?(</\1>|$)", "", s)
+    s = re.sub(r"(?is)</?(html|head|body|meta|link)\b[^>]*>", "", s)
+    s = re.sub(r"(?i)\s+on\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s)
+    s = re.sub(r"(?i)(href|src)\s*=\s*([\"'])\s*javascript:[^\"']*\2", r'\1="#"', s)
+    return redact(s)
+
+
+def strip_tags(s: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", " ", s))
+
+
+# ---------------------------------------------------------------------
+# 4. 報告與寄信
+# ---------------------------------------------------------------------
+PART_TITLES = {
+    1: ("🧠", "Part 1｜台股投研顧問（Skill 3）：知識派別缺口與專業補強方向", "#6a1b9a"),
+    2: ("🚀", "Part 2｜產品進化顧問（Skill 1）：4 個網頁實用優化方案", "#1565c0"),
+    3: ("🔎", "Part 3｜AI 工具與 Skill 獵人推薦清單（Skill 4）", "#00897b"),
+    4: ("🛡️", "Part 4｜首席風控審核官最終總審（Skill 2）", "#c62828"),
+}
+
+
+def build_email(parts: dict[int, str | None], models: dict[int, str], now: datetime) -> str:
+    blocks = []
+    for k, (icon, title, color) in PART_TITLES.items():
+        body = parts.get(k) or "<p style='color:#c62828'>（本部分 AI 產生失敗，請到 GitHub Actions 手動重跑。）</p>"
+        tag = f"<span style='font-size:12px;color:#9e9e9e'>模型：{html.escape(models[k])}</span>" if models.get(k) else ""
+        blocks.append(f"""<div style="border-left:5px solid {color};padding:4px 0 4px 14px;margin:26px 0">
+<h2 style="color:{color};font-size:19px;margin:0 0 8px">{icon} {html.escape(title)} {tag}</h2>
+{body}</div>""")
+    return f"""<div style="font-family:-apple-system,'Microsoft JhengHei',sans-serif;max-width:860px;margin:auto;color:#212121;line-height:1.6">
+<h1 style="font-size:23px;margin-bottom:4px">🩺 台股分析網站每月 AI 四合一體檢報告</h1>
+<p style="color:#757575;margin-top:0">{now:%Y-%m-%d %H:%M}（台灣時間）｜投研顧問 → 產品進化顧問 → Skill 獵人 → 首席風控審核官</p>
+<p style="background:#fff8e1;border:1px solid #ffe082;padding:10px;border-radius:6px;font-size:14px">
+⚠️ 本報告為唯讀分析，系統<b>沒有修改任何網站程式碼</b>。所有網頁方案與推薦的新 Skill／工具，都必須以 Part 4 首席風控審核官的判定為準；
+標示 REJECT 的項目請勿實裝，⚠️ 項目請依防護條件施工。也可在 Claude Code 依序執行
+<code>/quant-advisor</code> → <code>/monthly-optimizer</code> → <code>/skill-scout</code> → <code>/plan-auditor</code> 取得以實際程式碼為證據的深入版。</p>
+{''.join(blocks)}
+<hr style="border:none;border-top:1px solid #e0e0e0;margin:24px 0">
+<p style="color:#9e9e9e;font-size:12px">本報告由 GitHub Actions（monthly_review.yml）每月 1 號台灣時間 09:00 自動產生，
+只把程式大綱（函式名稱與說明）與使用手冊送給 Gemini 分析，不含任何金鑰。AI 建議僅供參考，施工前請自行確認。</p>
+</div>"""
+
+
+def send_mail(subject: str, html_body: str) -> None:
+    user = os.environ.get("GMAIL_USER", "").strip()
+    password = os.environ.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
+    if not user or not password:
+        raise SystemExit("❌ 未設定 GMAIL_USER 或 GMAIL_APP_PASSWORD，無法寄信。")
+    to = os.environ.get("MAIL_TO", "").strip() or user
+    msg = MIMEMultipart("alternative")
+    msg["Subject"], msg["From"], msg["To"] = subject, user, to
+    msg.attach(MIMEText(strip_tags(html_body), "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
+        smtp.login(user, password)
+        smtp.sendmail(user, [a.strip() for a in to.split(",")], msg.as_string())
+    print("✅ 每月體檢報告已寄出")
+
+
+def deliver(subject: str, body: str) -> None:
+    if os.environ.get("DRY_RUN", "").strip() == "1":
+        out = Path.cwd() / "monthly_review_preview.html"
+        out.write_text(body, encoding="utf-8")
+        print(f"DRY_RUN：未寄信，報告已寫入 {out}")
+    else:
+        send_mail(subject, body)
+
+
+def main() -> None:
+    now = datetime.now(TW)
+    subject = f"🩺 台股網站每月 AI 四合一體檢報告｜{now:%Y-%m}"
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        deliver(subject + "（未執行）", "<p>未設定 <b>GEMINI_API_KEY</b>（GitHub → Settings → Secrets and variables → Actions），"
+                                       "本月體檢未執行。設定後到 Actions → Monthly AI Site Review → Run workflow 手動補跑。</p>")
+        return
+    digest = project_digest()
+    print(f"專案大綱 {len(digest):,} 字")
+    parts: dict[int, str | None] = {}
+    models: dict[int, str] = {}
+    for k in (1, 2, 3, 4):
+        print(f"▶ Part {k}｜{ROLE_PROMPTS[k][0]}")
+        text, model = call_gemini(build_prompt(k, digest, parts), key)
+        parts[k], models[k] = (sanitize(text) if text else None), model
+    deliver(subject, build_email(parts, models, now))
+    if not any(parts.values()):
+        sys.exit(1)  # 四個部分全部失敗：讓 Actions 顯示紅燈
+
+
+if __name__ == "__main__":
+    main()

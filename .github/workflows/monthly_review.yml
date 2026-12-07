@@ -1,0 +1,43 @@
+# 🩺 每月 1 號 AI 四合一網站體檢（投研顧問 → 產品進化顧問 → Skill 獵人 → 首席風控審核官）→ Gmail
+# 唯讀分析：只讀取程式大綱與使用手冊送給 Gemini，不修改任何程式碼、不讀取 Supabase。
+# 需要的 GitHub Secrets：GEMINI_API_KEY、GMAIL_USER、GMAIL_APP_PASSWORD（與每日戰報共用）
+# Variables（選用）：MAIL_TO（另寄其他信箱）、GEMINI_MODEL
+name: Monthly AI Site Review
+
+on:
+  schedule:
+    - cron: "0 1 1 * *"   # 每月 1 號 UTC 01:00 = 台灣時間 09:00（GitHub 排程可能延遲數分鐘）
+  workflow_dispatch:
+
+concurrency:
+  group: monthly-review
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install google-genai
+
+      - name: Run monthly review
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ vars.MAIL_TO }}
+          TZ: Asia/Taipei
+        run: python monthly_review.py
