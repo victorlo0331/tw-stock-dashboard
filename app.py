@@ -362,17 +362,33 @@ st.markdown(THEME_CSS, unsafe_allow_html=True)
 # =====================================================================
 # 資料取得
 # =====================================================================
+@st.cache_data(ttl=900, max_entries=1, show_spinner=False)
+def official_daily() -> dict[str, dict]:
+    """證交所＋櫃買中心最新交易日官方開高低收（全市場各 1 次請求，15 分鐘快取）；失敗回傳空 dict，改用 Yahoo。"""
+    try:
+        return fh.fetch_official_daily()[0]
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def with_official(df: pd.DataFrame, symbol: str, end: pd.Timestamp | None = None) -> pd.DataFrame:
+    """日 K 以證交所／櫃買官方盤後為主：最新交易日用官方數字覆蓋或補上，再剔除仍有空值的列。"""
+    df = fh.overlay_official(df, official_daily().get(symbol), end)
+    # 開盤前／盤中 Yahoo 可能先給空白列（價格為 NaN），官方也沒有的就剔除，避免收盤價與損益變成 NaN
+    return df.dropna(subset=[c for c in ("Open", "High", "Low", "Close") if c in df.columns])
+
+
 @st.cache_data(ttl=600, max_entries=20, show_spinner=False)
 def _load_full_history(symbol: str) -> pd.DataFrame:
     """近 2 年日 K＋指標。快取只存一份完整資料（不分圖表區間），並丟掉用不到的欄位。"""
     df = yf.Ticker(symbol).history(period="2y", auto_adjust=False)
     if df.empty:
         return df
-    # 開盤前／盤中 Yahoo 可能先給當日空白列（價格為 NaN），會讓收盤價與損益變成 NaN 而整頁報錯，一律剔除
-    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    df.index = df.index.tz_localize(None)
+    df = with_official(df, symbol)
     if df.empty:
         return df
-    df.index = df.index.tz_localize(None)
     return add_indicators(df)
 
 
@@ -2203,7 +2219,9 @@ def load_histories(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
     out = {}
     for s in symbols:
         try:
-            out[s] = raw[s][["High", "Low", "Close", "Volume"]].dropna(subset=["Close"]).astype("float32")
+            d = raw[s][["High", "Low", "Close", "Volume"]].copy()
+            d.index = d.index.tz_localize(None) if d.index.tz is not None else d.index
+            out[s] = with_official(d, s).astype("float32")
         except KeyError:
             continue
     del raw
@@ -2645,6 +2663,10 @@ USER_MANUAL: list[tuple[str, str]] = [
   - **便當盒看板（Bento Grid）**：首頁「💼 帳面資產總覽」以最大格顯示**預估淨損益**（下方膠囊為報酬率，紅漲綠跌），
     旁邊為總投入成本、目前總市值、可用現金餘額；個股工作區頂部 **Hero 報價看板**以最大格顯示最新收盤價與「漲跌金額｜漲跌幅」膠囊，
     右側四格為 20 日支撐、20 日壓力（含距現價 %）、量比（今日量 ÷ 近 20 日均量）與 MA60 季線（站上／跌破）。
+  - **日 K 資料以官方為主**：最新一個交易日的開盤、最高、最低、收盤與成交股數，一律採用證交所「每日收盤行情（全部）」（上市）
+    與櫃買中心「上櫃股票每日收盤行情」（上櫃）的官方盤後資料（全市場各 1 次請求、15 分鐘快取），覆蓋或補上 Yahoo Finance 的同日資料；
+    更早的歷史 K 線沿用 Yahoo Finance。官方暫時連不上時自動改用 Yahoo；兩邊都缺收盤價的日子會略過，不會讓頁面報錯。
+    套用範圍：個股 K 線與指標、首頁持倉損益、自選股、預算智慧選股與歷史策略回測。
     有持股時另有「💰 即時預估淨損益」看板（持倉即時市值、含次月退傭實拿）。
   - **狀態指示光條**：有多空意義的卡片頂部有 3px 光條與「偏多／偏空／中性」標籤——紅＝偏多、綠＝偏空、金＝中性；
     國際風向球小卡則是紅＝順風、綠＝逆風、金＝中性。
@@ -2903,7 +2925,8 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
 - **Q：看不到 AI 分析？**
   A：需設定 Gemini API Key（後台 Secrets 或左側「🤖 AI 設定」手動輸入）；未設定時仍可使用量化技術面分析。
 - **Q：股價好像不是即時的？**
-  A：資料來自 Yahoo Finance，約有 15–20 分鐘延遲。
+  A：日 K 的**最新交易日以證交所／櫃買中心官方盤後資料為主**（每 15 分鐘檢查一次，通常收盤後約 1 小時內更新），
+  更早的歷史與當天盤中的日 K 來自 Yahoo Finance（約 15–20 分鐘延遲）；即時成交價請看「⚡ 即時量價」（證交所 MIS，15 秒更新）。
 
 ⚠️ **免責聲明**：本系統所有數據、模擬與 AI 分析僅供投資研究參考，不構成任何投資建議；投資前請自行判斷並承擔風險。
 """),
@@ -3090,7 +3113,8 @@ with st.sidebar:
             st.info("目前顯示「量化技術面買賣點分析」。\n\n填入免費 Gemini API Key，可解鎖「AI 新聞與買賣點綜合解讀」。")
     with st.expander("進階：選擇 Gemini 模型"):
         model = st.selectbox("模型", GEMINI_MODELS, index=0)
-    st.caption("資料來源：Yahoo Finance、Google News（股價約有 15–20 分鐘延遲）")
+    st.caption("資料來源：日 K 以證交所／櫃買中心官方盤後為主（最新交易日），更早的歷史與盤中走勢用 Yahoo Finance；"
+               "新聞來自 Google News")
 
     st.divider()
     init_ui_theme()
@@ -3821,11 +3845,11 @@ def load_backtest_range(symbol: str, start: date, end: date) -> pd.DataFrame:
                                    auto_adjust=False)
     if df.empty:
         return df
-    # 開盤前／盤中 Yahoo 可能先給當日空白列（價格為 NaN），會讓損益換算失敗，一律剔除
-    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    df.index = df.index.tz_localize(None)
+    df = with_official(df, symbol, pd.Timestamp(end))
     if df.empty:
         return df
-    df.index = df.index.tz_localize(None)
     return add_indicators(df)
 
 

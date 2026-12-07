@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import csv
+import io
 import re
 from datetime import date, datetime, timezone
 
@@ -472,3 +474,74 @@ def tdcc_text(t: dict) -> str:
         s += "｜⚠️ 大戶棄船散戶接盤"
     return s + f"（集保 {t['date']}，已累積 {t['weeks']} 週）"
 
+
+
+# ---------------------------------------------------------------------
+# 官方盤後日 K（最新一個交易日；以證交所／櫃買中心為主，補正 Yahoo 缺漏）
+# ---------------------------------------------------------------------
+# 證交所網站版「每日收盤行情（全部）」：參數寫 response=json 但實際回傳 UTF-8 CSV，比 OpenAPI 版更早更新
+TWSE_DAY_ALL = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json"
+OFFICIAL_TIMEOUT = 10
+
+
+def _roc_ts(s) -> pd.Timestamp | None:
+    d = ms.roc_to_date(str(s).replace("/", "").strip())
+    return pd.Timestamp(d) if d else None
+
+
+def _ohlcv(ts, o, h, l, c, v) -> dict | None:
+    """五個值都要是有效數字（無成交時官方給 -- ）才採用。"""
+    vals = [ms.to_float(x) for x in (o, h, l, c, v)]
+    if ts is None or any(x is None for x in vals) or vals[3] <= 0:
+        return None
+    return {"date": ts, "Open": vals[0], "High": vals[1], "Low": vals[2], "Close": vals[3], "Volume": vals[4]}
+
+
+def _twse_day_rows(text: str) -> list[list[str]]:
+    """CSV（目前格式）或 JSON（fields／data）都能解析。"""
+    text = text.lstrip("\ufeff").strip()
+    if text.startswith("{"):
+        import json
+        j = json.loads(text)
+        return [list(map(str, r)) for r in (j.get("data") or [])]
+    rows = list(csv.reader(io.StringIO(text)))
+    return [r for r in rows[1:] if len(r) >= 9]
+
+
+def fetch_official_daily() -> tuple[dict[str, dict], list[str]]:
+    """上市＋上櫃最新一個交易日的官方開高低收量（成交股數）。
+    回傳 ({"2330.TW": {...}, "6488.TWO": {...}}, 錯誤清單)；只保留普通股與 ETF，單一來源失敗時略過該市場。"""
+    out, errors = {}, []
+    try:
+        text = ms._request("GET", TWSE_DAY_ALL, timeout=OFFICIAL_TIMEOUT).content.decode("utf-8-sig", "replace")
+        for r in _twse_day_rows(text):
+            # 日期, 證券代號, 證券名稱, 成交股數, 成交金額, 開盤價, 最高價, 最低價, 收盤價, ...
+            code = r[1].strip()
+            if ms.KEEP_CODE_RE.match(code) and (q := _ohlcv(_roc_ts(r[0]), r[5], r[6], r[7], r[8], r[3])):
+                out[code + ".TW"] = q
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"證交所每日收盤行情：{type(e).__name__}")
+    try:
+        for r in ms._request("GET", ms.TPEX_DAY, timeout=OFFICIAL_TIMEOUT).json():
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            if ms.KEEP_CODE_RE.match(code) and (q := _ohlcv(_roc_ts(r.get("Date")), r.get("Open"), r.get("High"),
+                                                             r.get("Low"), r.get("Close"), r.get("TradingShares"))):
+                out[code + ".TWO"] = q
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"櫃買中心每日收盤行情：{type(e).__name__}")
+    return out, errors
+
+
+def overlay_official(df: pd.DataFrame, q: dict | None, end: pd.Timestamp | None = None) -> pd.DataFrame:
+    """以官方為主：官方最新交易日的開高低收量覆蓋 Yahoo 同一天的資料；Yahoo 缺這一天就補上。
+    只動 df 已有的欄位；官方日期早於 df 第一天或晚於 end（回測結束日）時不處理。"""
+    if not q or df.empty:
+        return df
+    ts = q["date"]
+    if ts < df.index[0] or (end is not None and ts > end):
+        return df
+    cols = [c for c in ("Open", "High", "Low", "Close", "Volume") if c in df.columns]
+    df = df.copy()
+    for c in cols:
+        df.loc[ts, c] = q[c]
+    return df.sort_index()
