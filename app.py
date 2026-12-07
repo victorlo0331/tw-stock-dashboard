@@ -203,6 +203,7 @@ THEME_CSS = """<style>
 .tw-chip{display:inline-block;font-size:1.05rem;font-weight:650;padding:.34rem .75rem;border-radius:999px;margin-bottom:.2rem;
   transition:box-shadow 150ms var(--tw-ease)}
 .tw-mini{border-radius:var(--tw-radius-sm);padding:.55rem .75rem;line-height:1.4}
+.st-key-tw_globalbar [data-testid="stMarkdownContainer"]{margin-bottom:0}  /* 抵銷 Streamlit 的 -1rem，避免小卡重疊 */
 .tw-mini .n{font-size:.75rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:650}.tw-mini .w{font-size:.74rem}
 .tw-row{font-size:.93rem;line-height:1.7;margin:.15rem 0}
 .tw-tag{display:inline-block;font-size:.78rem;opacity:.72;min-width:7.5em;margin-right:.6rem}
