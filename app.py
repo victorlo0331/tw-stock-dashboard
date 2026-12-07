@@ -1,5 +1,6 @@
 """台股新聞波動雷達 + AI 買賣點分析系統。"""
 
+import html
 import importlib
 import json
 import math
@@ -161,6 +162,40 @@ SYSTEM_PROMPT = (
 )
 
 st.set_page_config(page_title="台股新聞波動雷達 + AI 買賣點分析", page_icon="📡", layout="wide")
+
+# 視覺系統：同一套卡片／圓角／字級／等寬數字；只用中性半透明色，淺色與深色主題都適用。純靜態字串，不插入任何使用者輸入。
+THEME_CSS = """<style>
+:root{--tw-line:rgba(128,128,128,.16);--tw-surface:rgba(128,128,128,.045);--tw-radius:14px}
+[data-testid="stMetricValue"],[data-testid="stMetricDelta"],.tw-kpi-value,.tw-quote-price,.tw-chip,.tw-num{
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+[data-testid="stMetricLabel"] p{font-size:.8rem;opacity:.68;letter-spacing:.02em}
+[data-testid="stMetricValue"]{font-weight:650;letter-spacing:-.01em}
+[class*="st-key-tw_card"]{background:var(--tw-surface);border:1px solid var(--tw-line);border-radius:var(--tw-radius);
+  padding:1.15rem 1.3rem 1rem}
+[class*="st-key-tw_card"]:not([class*="st-key-tw_card_news"]) [data-testid="stColumn"]+[data-testid="stColumn"]{
+  border-left:1px solid var(--tw-line);padding-left:1.1rem}
+@media (max-width:640px){
+  [class*="st-key-tw_card"] [data-testid="stColumn"]+[data-testid="stColumn"]{border-left:0;padding-left:0;
+    border-top:1px solid var(--tw-line);padding-top:.6rem}}
+.tw-card-title{font-size:1.06rem;font-weight:650;letter-spacing:.01em;margin:0 0 .35rem}
+.tw-kpi-label{font-size:.8rem;opacity:.68;letter-spacing:.02em;margin-bottom:.2rem}
+.tw-kpi-value{font-size:1.65rem;font-weight:650;line-height:1.15;letter-spacing:-.01em}
+.tw-kpi-value.lg{font-size:2.15rem}
+.tw-kpi-sub{font-size:.8rem;opacity:.62;margin-top:.25rem}
+.tw-quote{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.4rem 1.1rem;background:var(--tw-surface);
+  border:1px solid var(--tw-line);border-radius:var(--tw-radius);padding:1.1rem 1.35rem;margin:.2rem 0 .9rem}
+.tw-quote-price{font-size:2.9rem;font-weight:700;line-height:1;letter-spacing:-.02em}
+.tw-chip{display:inline-block;font-size:1.05rem;font-weight:650;padding:.32rem .7rem;border-radius:999px;margin-bottom:.2rem}
+.tw-mini{border:1px solid var(--tw-line);background:var(--tw-surface);border-radius:10px;padding:.5rem .7rem;line-height:1.4}
+.tw-mini .n{font-size:.75rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:650}.tw-mini .w{font-size:.74rem}
+.tw-row{font-size:.93rem;line-height:1.7;margin:.15rem 0}
+.tw-tag{display:inline-block;font-size:.78rem;opacity:.72;min-width:7.5em}
+.tw-sub{font-size:.8rem;opacity:.6}
+.stButton button{transition:transform .12s ease-out}
+.stButton button:active{transform:translateY(1px) scale(.985)}
+@media (prefers-reduced-motion:reduce){.stButton button{transition:none}.stButton button:active{transform:none}}
+</style>"""
+st.markdown(THEME_CSS, unsafe_allow_html=True)
 
 
 # =====================================================================
@@ -1166,11 +1201,9 @@ def render_global_bar(inds: list[dict]) -> None:
         pc = UP_COLOR if i["pct"] > 0 else DOWN_COLOR if i["pct"] < 0 else "#757575"
         wc = UP_COLOR if sign > 0 else DOWN_COLOR if sign < 0 else "#757575"
         col.markdown(
-            f"<div style='border:1px solid rgba(128,128,128,.25);border-radius:8px;padding:6px 8px;line-height:1.35'>"
-            f"<div style='font-size:12px;opacity:.7'>{i['name']}</div>"
-            f"<div style='font-size:15px;font-weight:600'>{i['close']:,.2f} "
-            f"<span style='color:{pc};font-size:13px'>{i['pct']:+.2f}%</span></div>"
-            f"<div style='font-size:11.5px;color:{wc}'>{wind}</div></div>",
+            f"<div class='tw-mini'><div class='n'>{i['name']}</div>"
+            f"<div class='v tw-num'>{i['close']:,.2f} <span style='color:{pc};font-size:.82rem'>{i['pct']:+.2f}%</span></div>"
+            f"<div class='w' style='color:{wc}'>{wind}</div></div>",
             unsafe_allow_html=True,
         )
     overall = "整體偏順風 🌤️" if score >= 2 else "整體偏逆風 🌧️" if score <= -2 else "多空交錯 ⛅"
@@ -1185,9 +1218,37 @@ def md_escape(text: str) -> str:
     return text
 
 
-def big_number(label: str, value: str, color: str) -> str:
-    return (f"<div style='font-size:14px;opacity:.7'>{label}</div>"
-            f"<div style='font-size:2rem;color:{color};font-weight:600'>{value}</div>")
+NEUTRAL = "#424242"  # 舊版中性色；改用 inherit 跟隨淺色／深色主題文字色
+
+
+def big_number(label: str, value: str, color: str, sub: str | None = None, large: bool = False) -> str:
+    """KPI 卡：小字標籤＋大字等寬數字（sub 為次要說明，已在呼叫端確保不含使用者輸入或已跳脫）。"""
+    c = "inherit" if color == NEUTRAL else color
+    return (f"<div class='tw-kpi'><div class='tw-kpi-label'>{label}</div>"
+            f"<div class='tw-kpi-value{' lg' if large else ''}' style='color:{c}'>{value}</div>"
+            + (f"<div class='tw-kpi-sub'>{sub}</div>" if sub else "") + "</div>")
+
+
+def tint(color: str, alpha: float = 0.1) -> str:
+    """#rrggbb → rgba 淡底色（漲跌膠囊用）。"""
+    h = color.lstrip("#")
+    if len(h) != 6:
+        return "rgba(128,128,128,.1)"
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+
+
+def card_title(text: str) -> None:
+    st.markdown(f"<div class='tw-card-title'>{text}</div>", unsafe_allow_html=True)
+
+
+def tw_signed_color(v) -> str:
+    """表格數字：正數紅、負數綠（台股慣例），0 與空值不上色。"""
+    try:
+        if v is None or pd.isna(v) or v == 0:
+            return ""
+    except (TypeError, ValueError):
+        return ""
+    return f"color:{UP_COLOR}" if v > 0 else f"color:{DOWN_COLOR}"
 
 
 # =====================================================================
@@ -2191,7 +2252,11 @@ USER_MANUAL: list[tuple[str, str]] = [
 **🏠 首頁：個人投資戰情室**（打開網站預設進入，左側選單第 1 項）
 - ⚡ **第一手異動與籌碼雷達**（最上方）：持股（沒有持股時改看自選股）的證交所 MIS 即時價、今日累積張數、量比、三大法人買賣超與官方重訊則數，
   以及持股與自選股的內部人申報賣股預警（判讀方式見第 7️⃣ 節）。
-- 💼 **帳面資產總覽**：總投入成本、目前總市值、預估淨損益（依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、可用現金餘額。
+- 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
+  總投入成本、目前總市值、可用現金餘額。
+- 🎨 **版面**：首頁與個股工作區頂部的雷達、資產與持倉卡片採同一套柔和卡片樣式，數字一律等寬對齊；
+  籌碼雷達表格中外資／投信買賣超與漲跌% 以紅（正）綠（負）字標示，空值顯示「—」。
+  個股工作區頂部報價卡以大字顯示最新收盤價（紅漲綠跌），旁邊膠囊標示漲跌金額與漲跌幅。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
@@ -3067,8 +3132,8 @@ def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
 
 def render_firsthand_radar(fd: dict) -> None:
     """個股頁最上方：⚡ 第一手異動與籌碼雷達。"""
-    with st.container(border=True):
-        st.markdown("#### ⚡ 第一手異動與籌碼雷達")
+    with st.container(key="tw_card_radar_stock"):
+        card_title("⚡ 第一手異動與籌碼雷達")
         for it in fd["insider"]:
             st.error(f"⚠️ **內部人申報賣股預警**：{md_escape(fh.insider_text(it))}")
         c1, c2, c3, c4 = st.columns(4)
@@ -3097,18 +3162,21 @@ def render_firsthand_radar(fd: dict) -> None:
             ratio = f"{fmt_num(mg['ratio'])}%" if mg["ratio"] is not None else "—"
             chg = (f"（近 3 日 融資 {mg['d_margin']:+,} 張、融券 {mg['d_short']:+,} 張）"
                    if mg["d_margin"] is not None else "")
-            st.markdown(f"💳 **融資融券（{mg['date']}）**：融資餘額 {mg['margin']:,} 張、融券餘額 {mg['short']:,} 張、"
-                        f"**券資比 {ratio}**{chg}")
+            st.markdown(f"<div class='tw-row tw-num'><span class='tw-tag'>💳 融資融券 · {mg['date']}</span>"
+                        f"融資 <b>{mg['margin']:,}</b> 張｜融券 <b>{mg['short']:,}</b> 張｜券資比 <b>{ratio}</b> "
+                        f"<span class='tw-sub'>{chg}</span></div>", unsafe_allow_html=True)
             if mg["squeeze"]:
                 st.markdown(":red-badge[🔥 主力潛在軋空行情] 券資比 > 30%、站上 MA20，且連續 3 日資減券增或資券同增")
             if mg["margin_call"]:
                 st.markdown(":green-badge[⚠️ 散戶死槓套牢，斷頭多殺多風險高] 跌破 MA20、3 日跌幅 > 5%，融資卻連續 3 日逆勢增加")
         if td := fd.get("tdcc"):
             chg = f"（週 {td['d_big']:+.2f}）" if td["d_big"] is not None else ""
-            st.markdown(f"📦 **週集保（{td['date']}）**：千張大戶 **{td['big']:.2f}%**{chg}、散戶 {td['retail']:.2f}%"
-                        + (f"（週 {td['d_retail']:+.2f}）" if td["d_retail"] is not None else "")
+            st.markdown(f"<span class='tw-tag'>📦 週集保 · {td['date']}</span>"
+                        f"千張大戶 <b class='tw-num'>{td['big']:.2f}%</b> <span class='tw-sub'>{chg}</span>｜"
+                        f"散戶 <b class='tw-num'>{td['retail']:.2f}%</b> "
+                        + (f"<span class='tw-sub'>（週 {td['d_retail']:+.2f}）</span>" if td["d_retail"] is not None else "")
                         + (" :red-badge[🔥 主力集中沉澱]" if td["concentrate"] else "")
-                        + (" :green-badge[⚠️ 大戶棄船散戶接盤]" if td["abandon"] else ""))
+                        + (" :green-badge[⚠️ 大戶棄船散戶接盤]" if td["abandon"] else ""), unsafe_allow_html=True)
         else:
             st.caption("📦 週集保暫無資料")
         if fd["material"]:
@@ -3136,8 +3204,8 @@ def render_firsthand_radar(fd: dict) -> None:
 
 def render_home_radar(targets: list[str], watch: list[str]) -> None:
     """首頁最上方：持股（無持股時為自選股）的籌碼／量能一覽，加上持股與自選股的內部人申報預警。"""
-    with st.container(border=True):
-        st.markdown("#### ⚡ 第一手異動與籌碼雷達")
+    with st.container(key="tw_card_radar_home"):
+        card_title("⚡ 第一手異動與籌碼雷達")
         try:
             insider, _ = load_insider()
         except Exception:  # noqa: BLE001
@@ -3174,7 +3242,12 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 "異動訊號": "、".join(signal) or "—",
             })
         if rows:
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            tbl = pd.DataFrame(rows)
+            signed = [c for c in tbl.columns if c.startswith(("外資", "投信", "漲跌"))]
+            fmt = {c: "{:+,.0f}" for c in signed if c != "漲跌%"}
+            fmt.update({"漲跌%": "{:+.2f}%", "即時價": "{:,.2f}", "今日張數": "{:,.0f}", "量比(今日÷5日均)": "{:.2f}"})
+            st.dataframe(tbl.style.map(tw_signed_color, subset=signed).format(fmt, na_rep="—"),
+                         hide_index=True, width="stretch")
         st.caption(f"即時價與今日張數來自證交所 MIS 零延遲報價（15 秒快取，查無時改用 Yahoo）。"
                    f"量比 > {fh.HOT_RATIO} 且上漲 → 🔥 主力異常爆量進場（領先新聞訊號）。三大法人為盤後資料，"
                    "上櫃股只有最新一日；融資融券訊號（🔥 主力潛在軋空／⚠️ 融資斷頭風險）規則同個股雷達；"
@@ -3236,17 +3309,21 @@ def home_live_block(positions: dict[str, dict], watch: list[str]) -> None:
         render_home_radar(targets, watch)
     calcs = live_calcs(positions, mis_quotes(list(positions)) if positions else {})
 
-    st.subheader("💼 帳面資產總覽")
     cost = sum(c["total_cost"] for c in calcs.values())
     mv = sum(c["market_value"] for c in calcs.values())
     net = sum(c["net"] for c in calcs.values())
-    k1, k2, k3, k4 = st.columns(4, border=True)
-    k1.metric("總投入成本", f"{cost:,.0f} 元")
-    k2.metric("目前總市值", f"{mv:,.0f} 元", help="以證交所 MIS 即時成交價計算；查無時用最新收盤價")
-    k3.metric("預估淨損益", f"{net:+,.0f} 元", f"{net / cost * 100:+.2f}%" if cost else None,
-              delta_color="inverse",  # 台股慣例：賺紅賠綠
-              help=f"已預扣賣出手續費與證交稅（券商：{fee_rule()['label']}）")
-    k4.metric("可用現金餘額", f"{st.session_state.get('cash', 0):,.0f} 元")
+    with st.container(key="tw_card_assets"):
+        card_title("💼 帳面資產總覽")
+        k3, k1, k2, k4 = st.columns([1.35, 1, 1, 1])  # 淨損益放最前、字級最大（台股慣例：賺紅賠綠）
+        k3.markdown(big_number("預估淨損益", f"{net:+,.0f} 元", pnl_color(net),
+                               (f"<span style='color:{pnl_color(net)};font-weight:600'>{net / cost * 100:+.2f}%</span>"
+                                if cost else "") + "　已預扣賣出手續費與證交稅（券商："
+                               + html.escape(str(fee_rule()["label"])) + "）", large=True), unsafe_allow_html=True)
+        k1.markdown(big_number("總投入成本", f"{cost:,.0f} 元", NEUTRAL), unsafe_allow_html=True)
+        k2.markdown(big_number("目前總市值", f"{mv:,.0f} 元", NEUTRAL, "證交所 MIS 即時價；查無時用最新收盤"),
+                    unsafe_allow_html=True)
+        k4.markdown(big_number("可用現金餘額", f"{st.session_state.get('cash', 0):,.0f} 元", NEUTRAL),
+                    unsafe_allow_html=True)
     live_stamp(live)
     if not positions:
         st.info("尚未輸入持倉。請在左側「⭐ 自選股管理 → 💰 編輯持倉成本」填入持有股數與買入均價。")
@@ -3260,11 +3337,17 @@ def stock_live_block(symbol: str) -> None:
     rt_map = mis_quotes([symbol])
     if pos := st.session_state.positions.get(symbol):
         if c := live_calcs({symbol: pos}, rt_map).get(symbol):
-            h1, h2, h3 = st.columns(3, border=True)
-            h1.metric("持倉即時市值", f"{c['market_value']:,.0f} 元", f"現價 {c['price']:,.2f}", delta_color="off")
-            h2.metric("即時預估淨損益", f"{c['net']:+,.0f} 元", f"{c['net_pct']:+.2f}%", delta_color="inverse",
-                      help=f"已預扣賣出手續費與證交稅（券商：{fee_rule()['label']}）")
-            h3.metric("含次月退傭實拿", f"{c['net_rebate']:+,.0f} 元", delta_color="off")
+            with st.container(key="tw_card_hold_live"):
+                h2, h1, h3 = st.columns([1.35, 1, 1])
+                pc = pnl_color(c["net"])
+                h2.markdown(big_number("即時預估淨損益", f"{c['net']:+,.0f} 元", pc,
+                                       f"<span style='color:{pc};font-weight:600'>{c['net_pct']:+.2f}%</span>"
+                                       "　已預扣賣出手續費與證交稅（券商：" + html.escape(str(fee_rule()["label"])) + "）",
+                                       large=True), unsafe_allow_html=True)
+                h1.markdown(big_number("持倉即時市值", f"{c['market_value']:,.0f} 元", NEUTRAL,
+                                       f"現價 {c['price']:,.2f}"), unsafe_allow_html=True)
+                h3.markdown(big_number("含次月退傭實拿", f"{c['net_rebate']:+,.0f} 元", pnl_color(c["net_rebate"])),
+                            unsafe_allow_html=True)
     render_firsthand_radar(firsthand_data(symbol, rt_map))
     live_stamp(live)
 
@@ -3595,9 +3678,9 @@ def page_home() -> None:
         material, _ = load_material()
     except Exception:  # noqa: BLE001
         material = {}
-    for sym in positions:
+    for idx, sym in enumerate(positions):
         name = load_name(sym)
-        with st.container(border=True):
+        with st.container(key=f"tw_card_news_{idx}"):
             head, btn = st.columns([5, 1], vertical_alignment="center")
             head.markdown(f"**{md_escape(name)}** <span style='opacity:.6'>{sym}</span>", unsafe_allow_html=True)
             btn.button("🔍 深入分析", key=f"home_{sym}", on_click=view_stock, args=(sym,), width="stretch")
@@ -4265,14 +4348,14 @@ def render_cash_calculator(symbol: str, price: float, holding: dict | None) -> N
 
 def render_holding_dashboard(h: dict, support: float, resistance: float, last: pd.Series) -> None:
     color = pnl_color(h["net"])
-    with st.container(border=True):
-        st.subheader("💰 個人持倉損益儀表板")
-        k1, k2, k3, k4, k5 = st.columns(5)
+    with st.container(key="tw_card_holding"):
+        card_title("💰 個人持倉損益儀表板")
+        k4, k5, k1, k2, k3 = st.columns([1.3, 1.1, 1, 1, 1])  # 損益與報酬率放前面
         k1.markdown(big_number("持有股數", f"{h['shares']:,}", "#424242"), unsafe_allow_html=True)
         k2.markdown(big_number("買入均價", f"{h['cost']:,.2f}", "#424242"), unsafe_allow_html=True)
         k3.markdown(big_number("目前市值", f"{h['market_value']:,.0f}", "#424242"), unsafe_allow_html=True)
-        k4.markdown(big_number("APP 帳面淨損益", f"{h['net']:+,.0f}", color), unsafe_allow_html=True)
-        k5.markdown(big_number("APP 帳面報酬率", f"{h['net_pct']:+.2f}%", color), unsafe_allow_html=True)
+        k4.markdown(big_number("APP 帳面淨損益", f"{h['net']:+,.0f}", color, large=True), unsafe_allow_html=True)
+        k5.markdown(big_number("APP 帳面報酬率", f"{h['net_pct']:+.2f}%", color, large=True), unsafe_allow_html=True)
         st.caption(
             f"{lots_text(h['shares'])}｜總投入成本 {h['total_cost']:,.0f} 元（均價已含買進手續費）｜"
             f"未扣費用價差 {h['gross']:+,.0f} 元（{h['gross_pct']:+.2f}%）｜**損益兩平價 {h['breakeven']:,.2f} 元**"
@@ -4318,11 +4401,13 @@ def page_stock() -> None:
     vol_ratio = last["Volume"] / full["Volume"].iloc[-21:-1].mean()
 
     st.title(f"📈 個股深度分析工作區：{name}（{symbol}）")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("股票", name, symbol)
-    c2.metric("最新收盤價", f"{last['Close']:,.2f}", f"資料日期 {full.index[-1]:%Y-%m-%d}", delta_color="off")
-    c3.markdown(big_number("漲跌金額", f"{arrow} {abs(change):,.2f}", color), unsafe_allow_html=True)
-    c4.markdown(big_number("漲跌幅", f"{arrow} {abs(pct):.2f}%", color), unsafe_allow_html=True)
+    st.markdown(  # 報價卡：收盤價最大、漲跌金額與漲跌幅以紅漲綠跌膠囊呈現；名稱經 html.escape
+        f"<div class='tw-quote'><div><div class='tw-kpi-label'>{html.escape(name)} · {html.escape(symbol)}｜"
+        f"最新收盤價（資料日期 {full.index[-1]:%Y-%m-%d}）</div>"
+        f"<div class='tw-quote-price' style='color:{color}'>{last['Close']:,.2f}</div></div>"
+        f"<div><div class='tw-kpi-label'>漲跌金額｜漲跌幅</div>"
+        f"<span class='tw-chip' style='color:{color};background:{tint(color)}'>{arrow} {abs(change):,.2f}"
+        f"　{arrow} {abs(pct):.2f}%</span></div></div>", unsafe_allow_html=True)
     render_global_bar(load_global_indicators())  # 🌐 國際風向球
     live = live_toggle("live_stock")
     with st.spinner("讀取官方重訊、三大法人與量能異動…"):
