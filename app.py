@@ -2376,7 +2376,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 🔥 **主力集中沉澱**（紅色）：千張大戶比**連續 2 週上升**且 2 週累計 **> 0.5 個百分點**，散戶比 2 週累計**下降 > 0.5 個百分點**。
   - ⚠️ **大戶棄船散戶接盤**（綠色）：千張大戶比**連續 3 週下降**且 3 週累計 **> 1.0 個百分點**，散戶比同期累計增加。
   - 快照從 2026-12-04 這週開始累積：只有 1 週時只顯示數值與「資料累積中」提示，滿 2 週起顯示走勢圖，滿 3～4 週才可能出現燈號；
-    週與週之間缺漏（間隔超過 8 天）的區段不判斷燈號。
+    週與週之間缺漏（間隔超過 8 天）的區段不判斷燈號。快照檔讀取失敗時只顯示「週集保快照讀取失敗」提示，不影響其他區塊。
   - 首頁雷達「異動訊號」欄同步列出 🔥 主力集中沉澱／⚠️ 大戶棄船；AI 分析也會讀入週集保數據（每日戰報不含週集保）。
 - 盤中量比只算到目前為止的累積成交量，開盤初期量比偏低屬正常。
 - 即時報價快取 15 秒；開啟頂部「🟢 開啟盤中 30 秒自動更新」後雷達每 30 秒自動刷新，
@@ -2464,7 +2464,7 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
 | `/secret-leak-detector` | Claude Code 指令 | 人工判讀版金鑰掃描：檢查暫存區（無暫存時看未暫存變更）與是否誤加入 `.streamlit/secrets.toml`、`.env`、憑證檔，逐筆列出遮蔽後內容與修正方式；金鑰若曾 push 需到服務後台撤銷重發 |
 | `/sync-manual-auditor` | Claude Code 指令 | 掃描 `git diff` 修改到的函式、門檻、公式、排程與指令，比對 `USER_MANUAL`／`MANUAL_TIPS`，列出遺漏／過時／幽靈功能並附建議修訂文字 |
 | 🩺 API 存活健檢（`.github/workflows/api_health.yml` 執行 `api_health.py`） | GitHub Action | **每週日台灣時間 20:00**（也可手動 Run workflow）輕量 Ping 證交所 OpenAPI、證交所 T86、櫃買 OpenAPI、yfinance、Supabase（Auth 健康檢查端點）與 Gemini（模型清單，不耗生成額度）；任一失敗 workflow 亮紅燈，GitHub 會寄失敗通知；日誌只印狀態碼與耗時，不印金鑰；未設定 Supabase／Gemini Secrets 時略過 |
-| 📦 週集保快照（`.github/workflows/tdcc_weekly.yml` 執行 `tdcc_snapshot.py`） | GitHub Action | **每週六台灣時間 12:00**、週一 10:00 補抓（也可手動 Run workflow）下載集保戶股權分散表，計算每檔千張大戶比、散戶比與人數，存成 `data/tdcc/資料日.csv` 並只 commit 這個資料夾；同一資料日已存在會略過，超過 52 週的舊檔自動刪除；不需要任何 Secrets |
+| 📦 週集保快照（`.github/workflows/tdcc_weekly.yml` 執行 `tdcc_snapshot.py`） | GitHub Action | **每週六台灣時間 12:00**、週一 10:00 補抓（也可手動 Run workflow）下載集保戶股權分散表，計算每檔千張大戶比、散戶比與人數，存成 `data/tdcc/資料日.csv` 並只 commit 這個資料夾（暫存區出現其他檔案即中止）；套件與 Action 皆固定版本／SHA；同一資料日已存在會略過，超過 52 週的舊檔自動刪除；不需要任何 Secrets |
 | 🎨 `design-taste-frontend` | 外部 Skill（`Leonxlnx/taste-skill`） | 視覺設計美學原則（排版一致、邊界對齊、微互動、避免模板感）；已移除原檔會執行外部腳本的 hook，只在輸入 `/design-taste-frontend` 時載入，僅作參考 |
 | ✨ `emil-design-eng` | 外部 Skill（`emilkowalski/skills`） | Emil Kowalski 設計工程與微互動規範（按壓回饋、動畫時長與緩動曲線、減少動態效果）；純指引 |
 | 🎭 `playwright-cli` | 外部 Skill（`microsoft/playwright-cli`） | 自動化瀏覽器驗收與截圖：只測試部署在 Streamlit Cloud 的網站；CLI 只裝在開發者本機（不進 `requirements.txt`）；不連使用者自己的瀏覽器、不讀取或儲存 Cookie；截圖與快照存到已忽略的 `test-results/`、`.playwright-cli/`，不會上傳 |
@@ -2905,9 +2905,14 @@ def _read_tdcc(code: str, folder: str, files: tuple[str, ...]) -> pd.DataFrame:
         with open(os.path.join(folder, f), encoding="utf-8") as fp:
             for line in fp:
                 if line.startswith(code + ","):
-                    c, big, retail, holders, big_holders = line.strip().split(",")
-                    rows.append({"date": pd.Timestamp(f[:8]), "big": float(big), "retail": float(retail),
-                                 "holders": int(holders), "big_holders": int(big_holders)})
+                    parts = line.strip().split(",")
+                    if len(parts) != 5:  # 損毀的行直接略過，不讓整頁報錯
+                        continue
+                    try:
+                        rows.append({"date": pd.Timestamp(f[:8]), "big": float(parts[1]), "retail": float(parts[2]),
+                                     "holders": int(parts[3]), "big_holders": int(parts[4])})
+                    except ValueError:
+                        continue
                     break
     return pd.DataFrame(rows).set_index("date").sort_index() if rows else pd.DataFrame()
 
@@ -2922,8 +2927,12 @@ def tdcc_summary(symbol: str) -> dict | None:
 def render_tdcc_chart(symbol: str) -> None:
     """📦 週集保千張大戶 vs 散戶持股比雙軸走勢圖（第 1 分頁）。"""
     st.subheader("📦 週集保千張大戶籌碼集中度")
-    df = fetch_tdcc_distribution(symbol)
-    t = fh.tdcc_signal(df)
+    try:
+        df = fetch_tdcc_distribution(symbol)
+        t = fh.tdcc_signal(df)
+    except Exception:  # noqa: BLE001
+        st.info("週集保快照讀取失敗，暫不顯示。")
+        return
     if not t:
         st.info("週集保暫無資料（此代號不在集保快照中，或快照尚未建立）。")
         return
