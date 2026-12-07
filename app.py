@@ -368,7 +368,10 @@ def _load_full_history(symbol: str) -> pd.DataFrame:
     df = yf.Ticker(symbol).history(period="2y", auto_adjust=False)
     if df.empty:
         return df
-    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    # 開盤前／盤中 Yahoo 可能先給當日空白列（價格為 NaN），會讓收盤價與損益變成 NaN 而整頁報錯，一律剔除
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if df.empty:
+        return df
     df.index = df.index.tz_localize(None)
     return add_indicators(df)
 
