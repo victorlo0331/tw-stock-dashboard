@@ -166,67 +166,173 @@ st.set_page_config(page_title="台股新聞波動雷達 + AI 買賣點分析", p
 # 視覺系統：同一套卡片／圓角／字級／等寬數字；只用中性半透明色，淺色與深色主題都適用。純靜態字串，不插入任何使用者輸入。
 THEME_CSS = """<style>
 :root{
-  --tw-ease:cubic-bezier(0.23,1,0.32,1);   /* 強 ease-out：一觸即回饋，不拖泥帶水 */
-  --tw-line:rgba(128,128,128,.16);--tw-line-hover:rgba(128,128,128,.30);
-  --tw-surface:rgba(128,128,128,.045);--tw-surface-hover:rgba(128,128,128,.065);
-  --tw-radius:16px;--tw-radius-sm:12px;
-  --tw-shadow:0 1px 2px rgba(0,0,0,.04),0 1px 1px rgba(0,0,0,.02);
-  --tw-shadow-hover:inset 0 1px 0 rgba(255,255,255,.07),0 1px 2px rgba(0,0,0,.05),0 8px 22px -12px rgba(0,0,0,.22)}
-[data-testid="stMetricValue"],[data-testid="stMetricDelta"],.tw-kpi-value,.tw-quote-price,.tw-chip,.tw-num{
-  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+  --tw-ease:cubic-bezier(0.23,1,0.32,1);
+  --tw-up:#FF4D4F;--tw-down:#00C853;--tw-gold:#F5B700;
+  --tw-up-text:#e5383b;--tw-down-text:#0b8a43;--tw-gold-text:#b07d00;
+  --tw-line:rgba(128,128,128,.18);--tw-line-hover:rgba(128,128,128,.36);
+  --tw-surface:rgba(128,128,128,.05);--tw-surface-hover:rgba(128,128,128,.08);
+  --tw-pill:#ffffff;--tw-track:rgba(128,128,128,.10);
+  --tw-radius:14px;--tw-radius-sm:10px;
+  --tw-num:'JetBrains Mono','Noto Sans TC',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --tw-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 1px 2px rgba(0,0,0,.05),0 2px 8px -4px rgba(0,0,0,.08);
+  --tw-shadow-hover:inset 0 1px 0 rgba(255,255,255,.10),0 2px 4px rgba(0,0,0,.06),0 14px 30px -14px rgba(0,0,0,.30)}
+@media (prefers-color-scheme:dark){:root{
+  --tw-up-text:#FF4D4F;--tw-down-text:#00C853;--tw-gold-text:#F5B700;--tw-pill:rgba(255,255,255,.12)}}
+
+/* ── 字級與等寬數字 ── */
+[data-testid="stMain"] h1{font-weight:800;letter-spacing:-.025em;font-size:2.15rem;line-height:1.2}
+[data-testid="stMain"] h2,[data-testid="stMain"] h3{letter-spacing:-.015em}
+[data-testid="stMetricValue"],[data-testid="stMetricDelta"],.tw-num,.tw-kpi-value,.tw-big,.tw-mid,.tw-chip{
+  font-family:var(--tw-num);font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
 [data-testid="stMetricLabel"] p{font-size:.8rem;opacity:.68;letter-spacing:.02em}
-[data-testid="stMetricValue"]{font-weight:650;letter-spacing:-.01em}
-/* 卡片：柔和底色＋極淡陰影；不可點擊，所以 hover 只變邊框、陰影與頂緣微光，不位移 */
-[class*="st-key-tw_card"],.tw-quote,.tw-mini{
-  border:1px solid var(--tw-line);background-color:var(--tw-surface);box-shadow:var(--tw-shadow);
-  transition:border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
-[class*="st-key-tw_card"]{border-radius:var(--tw-radius);padding:1.3rem 1.45rem 1.15rem}
+[data-testid="stMetricValue"]{font-weight:650;letter-spacing:-.02em}
+.tw-up{color:var(--tw-up-text)}.tw-down{color:var(--tw-down-text)}.tw-flat{color:inherit;opacity:.85}
+
+/* ── 區塊卡片（Streamlit 容器） ── */
+[class*="st-key-tw_card"]{border:1px solid var(--tw-line);background-color:var(--tw-surface);box-shadow:var(--tw-shadow);
+  border-radius:var(--tw-radius);padding:1.25rem 1.35rem 1.1rem;
+  transition:border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
 [class*="st-key-tw_card"]:not([class*="st-key-tw_card_news"]) [data-testid="stColumn"]+[data-testid="stColumn"]{
   border-left:1px solid var(--tw-line);padding-left:1.15rem}
+[class*="st-key-tw_card"] [data-testid="stDataFrame"]{border-radius:var(--tw-radius-sm);overflow:hidden}
+.tw-card-title{font-size:1.08rem;font-weight:700;letter-spacing:.005em;margin:0 0 .55rem}
+.tw-section{font-size:1.08rem;font-weight:700;margin:1.1rem 0 .55rem}
+
+/* ── Bento Grid 便當盒看板 ── */
+.tw-bento{display:grid;gap:12px;margin:.35rem 0 1.05rem}
+.tw-bento.c4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.tw-bento.c5{grid-template-columns:repeat(5,minmax(0,1fr))}
+.tw-tile{position:relative;overflow:hidden;min-width:0;border:1px solid var(--tw-line);border-radius:var(--tw-radius);
+  background-color:var(--tw-surface);box-shadow:var(--tw-shadow);padding:1rem 1.1rem .9rem;
+  transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease),
+    background-color 180ms var(--tw-ease)}
+.tw-tile.span2{grid-column:span 2}.tw-tile.row2{grid-row:span 2}
+.tw-tile.hero{display:flex;flex-direction:column;justify-content:space-between;gap:.5rem}
+.tw-tile[data-tone]::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--tw-bar);
+  box-shadow:0 0 14px 1px var(--tw-bar)}
+.tw-tile[data-tone="bull"]{--tw-bar:var(--tw-up)}
+.tw-tile[data-tone="bear"]{--tw-bar:var(--tw-down)}
+.tw-tile[data-tone="flat"]{--tw-bar:var(--tw-gold)}
+.tw-tile-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:.82rem;font-weight:600;
+  opacity:.82;margin-bottom:.45rem}
+.tw-tone{font-size:.7rem;font-weight:700;letter-spacing:.06em;padding:.1rem .5rem;border-radius:999px}
+.tw-tone.bull{color:var(--tw-up-text);background:color-mix(in srgb,var(--tw-up) 12%,transparent)}
+.tw-tone.bear{color:var(--tw-down-text);background:color-mix(in srgb,var(--tw-down) 12%,transparent)}
+.tw-tone.flat{color:var(--tw-gold-text);background:color-mix(in srgb,var(--tw-gold) 14%,transparent)}
+.tw-label{font-size:.78rem;opacity:.66;letter-spacing:.02em}
+.tw-big{font-size:2.65rem;font-weight:700;line-height:1.05;letter-spacing:-.035em}
+.tw-mid{font-size:1.55rem;font-weight:700;line-height:1.15;letter-spacing:-.025em}
+.tw-kv{display:flex;align-items:baseline;justify-content:space-between;gap:.6rem;font-size:.86rem;
+  padding:.34rem 0;border-top:1px dashed var(--tw-line)}
+.tw-kv:first-of-type{border-top:0}
+.tw-kv>span:first-child{opacity:.72}
+.tw-kv b{font-weight:650}
+.tw-kv small{display:block;text-align:right;font-size:.72rem;opacity:.6;font-weight:400}
+.tw-foot{font-size:.72rem;opacity:.55;margin-top:.5rem;line-height:1.4}
+.tw-note{font-size:.74rem;opacity:.7;margin-top:.25rem;line-height:1.4}
+.tw-empty{font-size:1.4rem;font-weight:700;opacity:.4;padding:.4rem 0}
+
+/* ── 漲跌膠囊與燈號徽章（微光） ── */
+.tw-chip{display:inline-flex;align-items:center;gap:.5rem;font-size:1rem;font-weight:700;padding:.32rem .8rem;
+  border-radius:999px;width:fit-content;transition:box-shadow 160ms var(--tw-ease)}
+.tw-chip.tw-up{background:color-mix(in srgb,var(--tw-up) 12%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-up) 38%,transparent),0 0 18px -6px var(--tw-up)}
+.tw-chip.tw-down{background:color-mix(in srgb,var(--tw-down) 12%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-down) 38%,transparent),0 0 18px -6px var(--tw-down)}
+.tw-chip.tw-flat{background:var(--tw-track);box-shadow:inset 0 0 0 1px var(--tw-line)}
+.tw-badge{display:inline-block;font-size:.74rem;font-weight:700;padding:.18rem .55rem;border-radius:999px;margin-top:.45rem}
+.tw-badge.bull{color:var(--tw-up-text);background:color-mix(in srgb,var(--tw-up) 13%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-up) 35%,transparent)}
+.tw-badge.bear{color:var(--tw-down-text);background:color-mix(in srgb,var(--tw-down) 13%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-down) 35%,transparent)}
+span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var(--tw-ease)}
+
+/* ── 舊版 KPI 元件（其他頁面沿用） ── */
+.tw-kpi-label{font-size:.8rem;opacity:.68;letter-spacing:.02em;margin-bottom:.2rem}
+.tw-kpi-value{font-size:1.65rem;font-weight:700;line-height:1.15;letter-spacing:-.02em}
+.tw-kpi-value.lg{font-size:2.2rem}
+.tw-kpi-sub{font-size:.8rem;opacity:.62;margin-top:.3rem}
+.tw-sub{font-size:.8rem;opacity:.6}
+
+/* ── 國際風向球小卡 ── */
+.tw-mini{position:relative;overflow:hidden;border:1px solid var(--tw-line);background-color:var(--tw-surface);
+  box-shadow:var(--tw-shadow);border-radius:var(--tw-radius-sm);padding:.62rem .8rem .55rem;line-height:1.4;
+  transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
+.tw-mini[data-tone]::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--tw-bar);
+  box-shadow:0 0 12px var(--tw-bar)}
+.tw-mini[data-tone="bull"]{--tw-bar:var(--tw-up)}.tw-mini[data-tone="bear"]{--tw-bar:var(--tw-down)}
+.tw-mini[data-tone="flat"]{--tw-bar:var(--tw-gold)}
+.tw-mini .n{font-size:.74rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:700}.tw-mini .w{font-size:.74rem;font-weight:600}
+.st-key-tw_globalbar [data-testid="stMarkdownContainer"]{margin-bottom:0}
+
+/* ── 分頁：膠囊分段控制器（選中底色卡片以 180ms 滑動） ── */
+[data-testid="stTabs"] [role="tablist"]{gap:4px;padding:4px;width:fit-content;max-width:100%;background:var(--tw-track);
+  border:1px solid var(--tw-line);border-radius:999px;margin-bottom:.9rem}
+[data-testid="stTabs"] [role="tablist"]::after{display:none}
+[data-testid="stTab"]{padding:0 1.05rem;border-radius:999px;height:2.35rem;transition:color 180ms var(--tw-ease),
+  background-color 180ms var(--tw-ease)}
+[data-testid="stTab"] .react-aria-SelectionIndicator{top:0;bottom:0;height:auto;border-radius:999px;z-index:0;
+  transition:translate 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
+[data-testid="stTab"][data-selected] .react-aria-SelectionIndicator{background-color:var(--tw-pill)!important;
+  box-shadow:0 1px 2px rgba(0,0,0,.08),0 4px 12px -6px rgba(0,0,0,.25),inset 0 0 0 1px var(--tw-line)}
+[data-testid="stTab"]>:not(.react-aria-SelectionIndicator){position:relative;z-index:1}
+[data-testid="stTab"][data-selected] p{font-weight:700}
+
+/* ── 按鈕：懸浮微光邊框＋按壓微縮 ── */
+.stButton button,.stFormSubmitButton button{border-radius:var(--tw-radius-sm);font-weight:600;
+  transition:transform 160ms var(--tw-ease),box-shadow 180ms var(--tw-ease),border-color 180ms var(--tw-ease),
+    background-color 180ms var(--tw-ease)}
+.stButton button:active,.stFormSubmitButton button:active{transform:scale(.98)}
+
+/* ── 側邊欄：獨立層次＋自選股卡片列表 ── */
+[data-testid="stSidebar"]{border-right:1px solid var(--tw-line);
+  background-image:linear-gradient(180deg,rgba(128,128,128,.07),rgba(128,128,128,.02) 40%);
+  box-shadow:inset -1px 0 0 rgba(255,255,255,.03),10px 0 30px -24px rgba(0,0,0,.45)}
+[data-testid="stSidebar"] h2{font-size:.98rem;font-weight:750;letter-spacing:.03em}
+[data-testid="stSidebar"] hr{margin:1.05rem 0;border-color:var(--tw-line)}
+[class*="st-key-tw_wl_"]{border:1px solid var(--tw-line);border-radius:12px;background-color:var(--tw-surface);
+  padding:.45rem .55rem .45rem .7rem;box-shadow:var(--tw-shadow);gap:.25rem;
+  transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
+[class*="st-key-tw_wl_on_"]{border-color:color-mix(in srgb,var(--tw-gold) 55%,transparent);
+  box-shadow:inset 3px 0 0 var(--tw-gold),var(--tw-shadow)}
+.tw-wl b{display:block;font-size:.9rem;line-height:1.25}.tw-wl span{font-size:.72rem;opacity:.6;font-family:var(--tw-num)}
+
+/* ── hover 只在有滑鼠的裝置啟用 ── */
+@media (hover:hover) and (pointer:fine){
+  .tw-tile:hover,.tw-mini:hover,[class*="st-key-tw_wl_"]:hover{transform:translateY(-2px);
+    border-color:var(--tw-line-hover);box-shadow:var(--tw-shadow-hover)}
+  .tw-tile:hover{background-color:var(--tw-surface-hover)}
+  [class*="st-key-tw_card"]:hover{border-color:var(--tw-line-hover)}
+  .tw-tile:hover .tw-chip.tw-up{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-up) 55%,transparent),0 0 22px -4px var(--tw-up)}
+  .tw-tile:hover .tw-chip.tw-down{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tw-down) 55%,transparent),0 0 22px -4px var(--tw-down)}
+  span.stMarkdownBadge:hover{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 35%,transparent);filter:saturate(1.15)}
+  [data-testid="stTab"]:not([data-selected]):hover{background-color:rgba(128,128,128,.08)}
+  .stButton button:hover,.stFormSubmitButton button:hover{
+    box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
+
+/* ── 平板／手機 ── */
+@media (max-width:900px){
+  .tw-bento.c4,.tw-bento.c5{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tw-tile.row2{grid-row:auto}}
 @media (max-width:640px){
-  [data-testid="stMain"] h1{font-size:1.7rem;line-height:1.25}
+  [data-testid="stMain"] h1{font-size:1.65rem;line-height:1.25}
+  .tw-big{font-size:2.3rem}
+  .tw-bento.radar{grid-template-columns:minmax(0,1fr)}
   .st-key-tw_globalbar [data-testid="stHorizontalBlock"]{flex-wrap:wrap;gap:.5rem}
   .st-key-tw_globalbar [data-testid="stColumn"]{flex:1 1 calc(50% - .25rem)!important;min-width:calc(50% - .25rem)!important;
     width:calc(50% - .25rem)!important}
   [class*="st-key-tw_card"]{padding:1.05rem 1.05rem .95rem}
   [class*="st-key-tw_card"] [data-testid="stColumn"]+[data-testid="stColumn"]{border-left:0;padding-left:0;
-    border-top:1px solid var(--tw-line);padding-top:.65rem}}
-[class*="st-key-tw_card"] [data-testid="stDataFrame"]{border-radius:var(--tw-radius-sm);overflow:hidden}
-.tw-card-title{font-size:1.06rem;font-weight:650;letter-spacing:.01em;margin:0 0 .45rem}
-.tw-kpi-label{font-size:.8rem;opacity:.68;letter-spacing:.02em;margin-bottom:.2rem}
-.tw-kpi-value{font-size:1.65rem;font-weight:650;line-height:1.15;letter-spacing:-.01em}
-.tw-kpi-value.lg{font-size:2.15rem}
-.tw-kpi-sub{font-size:.8rem;opacity:.62;margin-top:.3rem}
-.tw-quote{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.5rem 1.25rem;border-radius:var(--tw-radius);
-  padding:1.2rem 1.5rem;margin:.25rem 0 1rem}
-.tw-quote-price{font-size:2.9rem;font-weight:700;line-height:1;letter-spacing:-.02em}
-.tw-chip{display:inline-block;font-size:1.05rem;font-weight:650;padding:.34rem .75rem;border-radius:999px;margin-bottom:.2rem;
-  transition:box-shadow 150ms var(--tw-ease)}
-.tw-mini{border-radius:var(--tw-radius-sm);padding:.55rem .75rem;line-height:1.4}
-.st-key-tw_globalbar [data-testid="stMarkdownContainer"]{margin-bottom:0}  /* 抵銷 Streamlit 的 -1rem，避免小卡重疊 */
-.tw-mini .n{font-size:.75rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:650}.tw-mini .w{font-size:.74rem}
-.tw-row{font-size:.93rem;line-height:1.7;margin:.15rem 0}
-.tw-tag{display:inline-block;font-size:.78rem;opacity:.72;min-width:7.5em;margin-right:.6rem}
-.tw-sub{font-size:.8rem;opacity:.6}
-/* 多空燈號徽章：hover 時以自身顏色描一圈淡光 */
-span.stMarkdownBadge{transition:box-shadow 150ms var(--tw-ease),filter 150ms var(--tw-ease)}
-/* 按鈕：按下 160ms 縮到 0.97（觸控裝置也有回饋）；hover 只加淡陰影 */
-.stButton button{transition:transform 160ms var(--tw-ease),box-shadow 180ms var(--tw-ease),
-  border-color 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
-.stButton button:active{transform:scale(.97)}
-/* hover 只在有滑鼠的裝置啟用，避免手機點擊後殘留 hover 狀態 */
-@media (hover:hover) and (pointer:fine){
-  [class*="st-key-tw_card"]:hover,.tw-mini:hover{border-color:var(--tw-line-hover);background-color:var(--tw-surface-hover);
-    box-shadow:var(--tw-shadow-hover)}
-  .tw-quote:hover{border-color:var(--tw-accent,var(--tw-line-hover));background-color:var(--tw-surface-hover);
-    box-shadow:var(--tw-shadow-hover)}
-  .tw-quote:hover .tw-chip{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 30%,transparent)}
-  span.stMarkdownBadge:hover{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 35%,transparent);filter:saturate(1.15)}
-  .stButton button:hover{box-shadow:0 1px 2px rgba(0,0,0,.06),0 4px 12px -6px rgba(0,0,0,.18)}}
-/* 減少動態效果：保留顏色／陰影過渡（幫助辨識），移除縮放位移 */
+    border-top:1px solid var(--tw-line);padding-top:.65rem}
+  [data-testid="stTabs"] [role="tablist"]{border-radius:16px}}
+
+/* ── 減少動態效果：保留顏色／陰影過渡，移除位移與縮放 ── */
 @media (prefers-reduced-motion:reduce){
-  .stButton button{transition:box-shadow 180ms var(--tw-ease),border-color 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
-  .stButton button:active{transform:none}}
+  .tw-tile,.tw-mini,[class*="st-key-tw_wl_"],.stButton button,.stFormSubmitButton button{
+    transition:border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
+  .tw-tile:hover,.tw-mini:hover,[class*="st-key-tw_wl_"]:hover,.stButton button:active,.stFormSubmitButton button:active{
+    transform:none}
+  [data-testid="stTab"] .react-aria-SelectionIndicator{transition:background-color 180ms var(--tw-ease)}}
 </style>"""
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1235,7 +1341,8 @@ def render_global_bar(inds: list[dict]) -> None:
         pc = UP_COLOR if i["pct"] > 0 else DOWN_COLOR if i["pct"] < 0 else "#757575"
         wc = UP_COLOR if sign > 0 else DOWN_COLOR if sign < 0 else "#757575"
         col.markdown(
-            f"<div class='tw-mini'><div class='n'>{i['name']}</div>"
+            f"<div class='tw-mini' data-tone='{'bull' if sign > 0 else 'bear' if sign < 0 else 'flat'}'>"
+            f"<div class='n'>{i['name']}</div>"
             f"<div class='v tw-num'>{i['close']:,.2f} <span style='color:{pc};font-size:.82rem'>{i['pct']:+.2f}%</span></div>"
             f"<div class='w' style='color:{wc}'>{wind}</div></div>",
             unsafe_allow_html=True,
@@ -1263,12 +1370,59 @@ def big_number(label: str, value: str, color: str, sub: str | None = None, large
             + (f"<div class='tw-kpi-sub'>{sub}</div>" if sub else "") + "</div>")
 
 
-def tint(color: str, alpha: float = 0.1) -> str:
-    """#rrggbb → rgba 淡底色（漲跌膠囊用）。"""
-    h = color.lstrip("#")
-    if len(h) != 6:
-        return "rgba(128,128,128,.1)"
-    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+TONE_LABEL = {"bull": "偏多", "bear": "偏空", "flat": "中性"}
+
+
+def tone_of(v) -> str:
+    """數值 → 多空色調（台股慣例：正數紅＝偏多、負數綠＝偏空、0 或無資料＝中性金）。"""
+    try:
+        return "bull" if v > 0 else "bear" if v < 0 else "flat"
+    except TypeError:
+        return "flat"
+
+
+def tcls(tone: str) -> str:
+    return {"bull": "tw-up", "bear": "tw-down"}.get(tone, "tw-flat")
+
+
+def esc(v) -> str:
+    return html.escape(str(v))
+
+
+def chip(text: str, tone: str) -> str:
+    return f"<span class='tw-chip {tcls(tone)}'>{text}</span>"
+
+
+def tw_badge(text: str, tone: str) -> str:
+    return f"<span class='tw-badge {tone}'>{text}</span>"
+
+
+def kv(label: str, value: str, sub: str = "") -> str:
+    """儀表卡內的「標籤……數值」列（label、sub 由呼叫端確保為固定字串或已跳脫）。"""
+    return (f"<div class='tw-kv'><span>{label}</span><span>{value}"
+            + (f"<small>{sub}</small>" if sub else "") + "</span></div>")
+
+
+def tile(title: str, body: str, tone: str | None = None, cls: str = "", foot: str = "") -> str:
+    """便當盒卡片：tone＝bull／bear／flat 時頂部顯示 3px 狀態光條與多空標籤。"""
+    head = (f"<div class='tw-tile-head'><span>{title}</span>"
+            + (f"<span class='tw-tone {tone}'>{TONE_LABEL[tone]}</span>" if tone else "") + "</div>") if title else ""
+    return (f"<div class='tw-tile {cls}'" + (f" data-tone='{tone}'" if tone else "") + f">{head}{body}"
+            + (f"<div class='tw-foot'>{foot}</div>" if foot else "") + "</div>")
+
+
+def bento(tiles: list[str], cols: int = 4, cls: str = "") -> str:
+    return f"<div class='tw-bento c{cols} {cls}'>{''.join(tiles)}</div>"
+
+
+def signed_html(v, unit: str = "", fmt: str = "{:+,}") -> str:
+    if v is None:
+        return "<b class='tw-num tw-flat'>—</b>"
+    return f"<b class='tw-num {tcls(tone_of(v))}'>{fmt.format(v)}{unit}</b>"
+
+
+def arrow_of(v) -> str:
+    return "▲" if v > 0 else "▼" if v < 0 else "－"
 
 
 def card_title(text: str) -> None:
@@ -2288,11 +2442,20 @@ USER_MANUAL: list[tuple[str, str]] = [
   以及持股與自選股的內部人申報賣股預警（判讀方式見第 7️⃣ 節）。
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
   總投入成本、目前總市值、可用現金餘額。
-- 🎨 **版面**：首頁與個股工作區頂部的雷達、資產與持倉卡片採同一套柔和卡片樣式，數字一律等寬對齊；
-  籌碼雷達表格中外資／投信買賣超與漲跌% 以紅（正）綠（負）字標示，空值顯示「—」。
-  個股工作區頂部報價卡以大字顯示最新收盤價（紅漲綠跌），旁邊膠囊標示漲跌金額與漲跌幅。
-  使用滑鼠時，卡片、國際風向球小卡與多空燈號徽章在游標移入時會以約 0.15～0.18 秒淡淡加深邊框與陰影（報價卡邊框帶紅漲綠跌色調），
-  卡片不會位移；按鈕按下時輕微內縮。手機版（寬度 640px 以下）國際風向球小卡改成每列 2 張、頁面標題字級縮小。手機觸控不觸發 hover 效果；系統開啟「減少動態效果」時取消按鈕縮放，只保留顏色變化。
+- 🎨 **版面（金融級設計系統）**：
+  - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
+    （字型由 Google Fonts 載入，載入前先以系統字型顯示）。
+  - **便當盒看板（Bento Grid）**：首頁「💼 帳面資產總覽」以最大格顯示**預估淨損益**（下方膠囊為報酬率，紅漲綠跌），
+    旁邊為總投入成本、目前總市值、可用現金餘額；個股工作區頂部 **Hero 報價看板**以最大格顯示最新收盤價與「漲跌金額｜漲跌幅」膠囊，
+    右側四格為 20 日支撐、20 日壓力（含距現價 %）、量比（今日量 ÷ 近 20 日均量）與 MA60 季線（站上／跌破）。
+    有持股時另有「💰 即時預估淨損益」看板（持倉即時市值、含次月退傭實拿）。
+  - **狀態指示光條**：有多空意義的卡片頂部有 3px 光條與「偏多／偏空／中性」標籤——紅＝偏多、綠＝偏空、金＝中性；
+    國際風向球小卡則是紅＝順風、綠＝逆風、金＝中性。
+  - **分頁**改為膠囊分段控制器，選中的分頁以白色（深色主題為半透明）底卡標示並平滑滑動；按鈕游標移入時邊框出現淡淡光暈，按下時微縮。
+  - **側邊欄自選股**改為卡片列表，目前分析中的股票以金色左邊條與「▶」標示。
+  - 使用滑鼠時，卡片在游標移入時約 0.18 秒內上浮 2px、邊框與陰影加深；手機觸控不觸發 hover。
+    系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
+  - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
@@ -2450,6 +2613,13 @@ USER_MANUAL: list[tuple[str, str]] = [
 """),
     ("7️⃣ 第一手情報源判讀（重訊＋籌碼＋爆量）", """
 媒體新聞通常比股價慢半拍，系統另外直接串接官方第一手資料，在 **🏠 首頁** 與 **📈 個股深度分析工作區** 最上方的
+**⚡ 第一手異動與籌碼雷達**（個股工作區）以 4 張儀表卡呈現，頂部光條讓多空 1 秒判讀：
+- 🏦 **三大法人買賣超**：外資、投信最新一日（大字）與近 5 日累計；外資＋投信當日合計 > 0 為偏多（紅）、< 0 偏空（綠）、0 中性（金）。
+- ⚡ **即時量價**：MIS 成交價、漲跌幅膠囊、量比與今日／均量張數；🔥 爆量上漲為偏多，否則依漲跌判斷。
+- 💳 **資券槓桿**：券資比（大字）、融資／融券餘額與近 3 日增減；🔥 主力潛在軋空為偏多、⚠️ 斷頭風險為偏空，其餘中性。
+- 📦 **週集保千張大戶**：千張大戶持股比（大字）與週變化、散戶持股比；🔥 主力集中沉澱為偏多、⚠️ 大戶棄船為偏空，其餘中性。
+- 任一項查無資料時，該卡顯示「—」與原因（中性金色），其餘照常顯示。官方重訊、內部人申報預警與資料來源說明列在儀表卡下方。
+
 **⚡ 第一手異動與籌碼雷達** 優先顯示：
 
 | 情報 | 來源 | 更新頻率 | 怎麼看 |
@@ -2459,7 +2629,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 | 💰 **三大法人買賣超** | 證交所 T86 日報（上市）／櫃買三大法人 OpenAPI（上櫃） | 盤後約 16:00 公布 | 外資、投信**最新一日**與**近 5 個交易日累計**張數；紅色＝買超、綠色＝賣超（上櫃僅最新一日） |
 | 🔥 **盤中爆量異動** | 證交所 MIS 即時報價（`mis.twse.com.tw`）：成交價 `z`、當日累積成交張數 `v`、昨收 `y` | 15 秒快取 | 量比＝今日累積成交張數 ÷ 前 5 個交易日均量（Yahoo 日 K）；**量比 > 1.8 且現價高於昨收** → 「🔥 主力異常爆量進場（領先新聞訊號）」 |
 | ⚠️ **內部人申報賣股預警** | 證交所 `t187ap12_L`／櫃買 `mopsfin_t187ap12_O` 內部人持股轉讓事前申報 | 每 30 分鐘 | 持股或自選股的董監、大股東申報轉讓時亮紅色警示，顯示申報人、轉讓張數、方式與有效期間 |
-| 💳 **融資融券（資券籌碼）** | 證交所 `MI_MARGN` 融資融券彙總（上市）／櫃買融資融券餘額（上櫃），取最近 4 個交易日 | 盤後約 21:00 公布；當日 30 分鐘重查、過去日期快取 1 天 | 顯示最新一日融資餘額、融券餘額、**券資比**與近 3 日融資／融券增減（張）；判讀規則見下方。不能融資融券的標的（例如全額交割股、部分 ETF）或查無資料時整段自動隱藏 |
+| 💳 **融資融券（資券籌碼）** | 證交所 `MI_MARGN` 融資融券彙總（上市）／櫃買融資融券餘額（上櫃），取最近 4 個交易日 | 盤後約 21:00 公布；當日 30 分鐘重查、過去日期快取 1 天 | 顯示最新一日融資餘額、融券餘額、**券資比**與近 3 日融資／融券增減（張）；判讀規則見下方。不能融資融券的標的（例如全額交割股、部分 ETF）或查無資料時，儀表卡顯示「—」與「非信用交易標的或查無融資融券資料」 |
 | 📦 **週集保（大戶籌碼集中度）** | 集保結算所「集保戶股權分散表」開放資料；官方只提供最新一週，由 GitHub Actions 每週存一份快照到 repo 的 `data/tdcc/` 累積歷史（最多保留 52 週） | 每週五資料日、週六公布；排程每週六台灣時間 12:00 抓取、週一 10:00 補抓 | 顯示最新一週千張大戶持股比、散戶（≤10 張）持股比與較前一週的變化（百分點）；查無資料時顯示「週集保暫無資料」 |
 
 **判讀重點**
@@ -2645,12 +2815,13 @@ with st.sidebar:
 
     if not st.session_state.watchlist:
         st.caption("清單是空的，請在上方新增股票。")
-    for sym in st.session_state.watchlist:
-        r1, r2, r3 = st.columns([3, 1.4, 1.4], vertical_alignment="center")
-        label = f"**{load_name(sym)}** {sym}"
-        r1.markdown(f"▶ {label}" if sym == symbol else label)
-        r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
-        r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
+    for i, sym in enumerate(st.session_state.watchlist):
+        with st.container(key=f"tw_wl_{'on_' if sym == symbol else ''}{i}"):  # 卡片式列表；目前標的以金色邊條標示
+            r1, r2, r3 = st.columns([3, 1.4, 1.4], vertical_alignment="center")
+            r1.markdown(f"<div class='tw-wl'><b>{'▶ ' if sym == symbol else ''}{esc(load_name(sym))}</b>"
+                        f"<span>{esc(sym)}</span></div>", unsafe_allow_html=True)
+            r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
+            r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
 
     if st.session_state.watchlist:
         n_pos = len(st.session_state.positions)
@@ -3181,49 +3352,59 @@ def render_firsthand_radar(fd: dict) -> None:
         card_title("⚡ 第一手異動與籌碼雷達")
         for it in fd["insider"]:
             st.error(f"⚠️ **內部人申報賣股預警**：{md_escape(fh.insider_text(it))}")
-        c1, c2, c3, c4 = st.columns(4)
-        ins, vol = fd["insti"], fd["vol"]
-        if ins:
-            nd = f"張（近 {ins['days']} 日累計）"  # delta 以正負號開頭，紅綠顏色才正確
-            c1.metric(f"外資買賣超（{ins['date']}）", f"{ins['foreign_1d']:+,} 張",
-                      f"{ins['foreign_nd']:+,} {nd}", delta_color="inverse")
-            c2.metric(f"投信買賣超（{ins['date']}）", f"{ins['trust_1d']:+,} 張",
-                      f"{ins['trust_nd']:+,} {nd}", delta_color="inverse")
+        ins, vol, mg, td = fd["insti"], fd["vol"], fd.get("margin"), fd.get("tdcc")
+        tiles = []
+        if ins:  # 🏦 三大法人：外資＋投信當日合計決定多空
+            t = tone_of(ins["foreign_1d"] + ins["trust_1d"])
+            body = (kv("外資", signed_html(ins["foreign_1d"], " 張"), f"近 {ins['days']} 日 {ins['foreign_nd']:+,} 張")
+                    + kv("投信", signed_html(ins["trust_1d"], " 張"), f"近 {ins['days']} 日 {ins['trust_nd']:+,} 張"))
+            tiles.append(tile("🏦 三大法人買賣超", body, t, foot=f"資料日 {esc(ins['date'])}｜紅＝買超、綠＝賣超"))
         else:
-            c1.metric("外資買賣超", "—", help="查無三大法人資料（ETF 或資料尚未公布）")
-            c2.metric("投信買賣超", "—")
-        if vol:
-            c3.metric("量比（今日累積÷近 5 日均量）", f"{vol['ratio']:.2f} 倍",
-                      f"今日 {vol['lots']:,} 張／均量 {vol['avg5_lots']:,} 張", delta_color="off",
-                      help=f"來源：{vol['source']}")
-            c4.metric(f"成交價（{vol['date']} {vol['time']}）".replace(" ）", "）"), f"{vol['price']:,.2f}",
-                      f"{vol['pct']:+.2f}%", delta_color="inverse", help=f"來源：{vol['source']}")
+            tiles.append(tile("🏦 三大法人買賣超", "<div class='tw-empty'>—</div>", "flat",
+                              foot="查無三大法人資料（ETF 或資料尚未公布）"))
+        if vol:  # ⚡ 即時量價：爆量上漲 → 偏多，否則依漲跌
+            pt = tone_of(vol["pct"])
+            t = "bull" if vol["hot"] else pt
+            when = f"{vol['date']} {vol['time']}".strip()
+            body = (f"<div class='tw-mid tw-num {tcls(pt)}'>{vol['price']:,.2f}</div>"
+                    + chip(f"{arrow_of(vol['pct'])} {abs(vol['pct']):.2f}%", pt)
+                    + kv("量比（今日÷5 日均量）", f"<b class='tw-num'>{vol['ratio']:.2f} 倍</b>",
+                         f"今日 {vol['lots']:,}／均量 {vol['avg5_lots']:,} 張")
+                    + (tw_badge("🔥 主力異常爆量進場（領先新聞訊號）", "bull") if vol["hot"] else ""))
+            tiles.append(tile("⚡ 即時量價", body, t, foot=f"成交 {esc(when)}｜{esc(vol['source'])}"))
         else:
-            c3.metric("量比", "—")
-            c4.metric("成交價", "—")
-        if vol and vol["hot"]:
-            st.markdown(":red-badge[🔥 主力異常爆量進場（領先新聞訊號）]")
-        if mg := fd.get("margin"):  # 非信用交易標的或查無資料時整段隱藏
+            tiles.append(tile("⚡ 即時量價", "<div class='tw-empty'>—</div>", "flat", foot="暫無即時報價與量比"))
+        if mg:  # 💳 資券槓桿：軋空 → 偏多、斷頭風險 → 偏空
+            t = "bull" if mg["squeeze"] else "bear" if mg["margin_call"] else "flat"
             ratio = f"{fmt_num(mg['ratio'])}%" if mg["ratio"] is not None else "—"
-            chg = (f"（近 3 日 融資 {mg['d_margin']:+,} 張、融券 {mg['d_short']:+,} 張）"
-                   if mg["d_margin"] is not None else "")
-            st.markdown(f"<div class='tw-row tw-num'><span class='tw-tag'>💳 融資融券 · {mg['date']}</span>"
-                        f"融資 <b>{mg['margin']:,}</b> 張｜融券 <b>{mg['short']:,}</b> 張｜券資比 <b>{ratio}</b> "
-                        f"<span class='tw-sub'>{chg}</span></div>", unsafe_allow_html=True)
-            if mg["squeeze"]:
-                st.markdown(":red-badge[🔥 主力潛在軋空行情] 券資比 > 30%、站上 MA20，且連續 3 日資減券增或資券同增")
-            if mg["margin_call"]:
-                st.markdown(":green-badge[⚠️ 散戶死槓套牢，斷頭多殺多風險高] 跌破 MA20、3 日跌幅 > 5%，融資卻連續 3 日逆勢增加")
-        if td := fd.get("tdcc"):
-            chg = f"（週 {td['d_big']:+.2f}）" if td["d_big"] is not None else ""
-            st.markdown(f"<span class='tw-tag'>📦 週集保 · {td['date']}</span>"
-                        f"千張大戶 <b class='tw-num'>{td['big']:.2f}%</b> <span class='tw-sub'>{chg}</span>｜"
-                        f"散戶 <b class='tw-num'>{td['retail']:.2f}%</b> "
-                        + (f"<span class='tw-sub'>（週 {td['d_retail']:+.2f}）</span>" if td["d_retail"] is not None else "")
-                        + (" :red-badge[🔥 主力集中沉澱]" if td["concentrate"] else "")
-                        + (" :green-badge[⚠️ 大戶棄船散戶接盤]" if td["abandon"] else ""), unsafe_allow_html=True)
+            body = (f"<div class='tw-mid tw-num'>{ratio}</div><div class='tw-label'>券資比（融券÷融資）</div>"
+                    + kv("融資餘額", f"<b class='tw-num'>{mg['margin']:,} 張</b>",
+                         f"近 3 日 {mg['d_margin']:+,} 張" if mg["d_margin"] is not None else "")
+                    + kv("融券餘額", f"<b class='tw-num'>{mg['short']:,} 張</b>",
+                         f"近 3 日 {mg['d_short']:+,} 張" if mg["d_short"] is not None else "")
+                    + (tw_badge("🔥 主力潛在軋空行情", "bull")
+                       + "<div class='tw-note'>券資比 > 30%、站上 MA20，且連續 3 日資減券增或資券同增</div>"
+                       if mg["squeeze"] else "")
+                    + (tw_badge("⚠️ 散戶死槓套牢，斷頭多殺多風險高", "bear")
+                       + "<div class='tw-note'>跌破 MA20、3 日跌幅 > 5%，融資卻連續 3 日逆勢增加</div>"
+                       if mg["margin_call"] else ""))
+            tiles.append(tile("💳 資券槓桿", body, t, foot=f"資料日 {esc(mg['date'])}"))
         else:
-            st.caption("📦 週集保暫無資料")
+            tiles.append(tile("💳 資券槓桿", "<div class='tw-empty'>—</div>", "flat",
+                              foot="非信用交易標的或查無融資融券資料"))
+        if td:  # 📦 週集保：主力集中 → 偏多、大戶棄船 → 偏空
+            t = "bull" if td["concentrate"] else "bear" if td["abandon"] else "flat"
+            dbig = (f"<span class='tw-num {tcls(tone_of(td['d_big']))}'>週 {td['d_big']:+.2f}</span>"
+                    if td["d_big"] is not None else "<span class='tw-sub'>資料累積中</span>")
+            body = (f"<div class='tw-mid tw-num'>{td['big']:.2f}%</div><div class='tw-label'>千張大戶持股比　{dbig}</div>"
+                    + kv("散戶（≤10 張）", f"<b class='tw-num'>{td['retail']:.2f}%</b>",
+                         f"週 {td['d_retail']:+.2f}" if td["d_retail"] is not None else "")
+                    + (tw_badge("🔥 主力集中沉澱", "bull") if td["concentrate"] else "")
+                    + (tw_badge("⚠️ 大戶棄船散戶接盤", "bear") if td["abandon"] else ""))
+            tiles.append(tile("📦 週集保千張大戶", body, t, foot=f"集保 {esc(td['date'])}｜已累積 {td['weeks']} 週"))
+        else:
+            tiles.append(tile("📦 週集保千張大戶", "<div class='tw-empty'>—</div>", "flat", foot="週集保暫無資料"))
+        st.markdown(bento(tiles, 4, "radar"), unsafe_allow_html=True)
         if fd["material"]:
             for m in fd["material"][:5]:
                 st.markdown(f":blue-badge[🏛️ 官方源頭公告] {md_escape(m['title'])} "
@@ -3357,18 +3538,19 @@ def home_live_block(positions: dict[str, dict], watch: list[str]) -> None:
     cost = sum(c["total_cost"] for c in calcs.values())
     mv = sum(c["market_value"] for c in calcs.values())
     net = sum(c["net"] for c in calcs.values())
-    with st.container(key="tw_card_assets"):
-        card_title("💼 帳面資產總覽")
-        k3, k1, k2, k4 = st.columns([1.35, 1, 1, 1])  # 淨損益放最前、字級最大（台股慣例：賺紅賠綠）
-        k3.markdown(big_number("預估淨損益", f"{net:+,.0f} 元", pnl_color(net),
-                               (f"<span style='color:{pnl_color(net)};font-weight:600'>{net / cost * 100:+.2f}%</span>　"
-                                if cost else "") + "已預扣賣出手續費與證交稅（券商："
-                               + html.escape(str(fee_rule()["label"])) + "）", large=True), unsafe_allow_html=True)
-        k1.markdown(big_number("總投入成本", f"{cost:,.0f} 元", NEUTRAL), unsafe_allow_html=True)
-        k2.markdown(big_number("目前總市值", f"{mv:,.0f} 元", NEUTRAL, "證交所 MIS 即時價；查無時用最新收盤"),
-                    unsafe_allow_html=True)
-        k4.markdown(big_number("可用現金餘額", f"{st.session_state.get('cash', 0):,.0f} 元", NEUTRAL),
-                    unsafe_allow_html=True)
+    cash = st.session_state.get("cash", 0)
+    nt = tone_of(net)
+    fee_note = "已預扣賣出手續費與證交稅（券商：" + esc(fee_rule()["label"]) + "）"
+    hero = tile("💼 預估淨損益",
+                f"<div class='tw-big tw-num {tcls(nt)}'>{net:+,.0f}<span style='font-size:.45em;opacity:.7'> 元</span></div>"
+                + (chip(f"{arrow_of(net)} {abs(net / cost * 100):.2f}%", nt) if cost else "")
+                + f"<div class='tw-note'>{fee_note}</div>", nt, "span2 hero")
+    tiles = [hero,
+             tile("總投入成本", f"<div class='tw-mid tw-num'>{cost:,.0f}</div><div class='tw-label'>元</div>"),
+             tile("目前總市值", f"<div class='tw-mid tw-num'>{mv:,.0f}</div><div class='tw-label'>元</div>",
+                  foot="證交所 MIS 即時價；查無時用最新收盤"),
+             tile("可用現金餘額", f"<div class='tw-mid tw-num'>{cash:,.0f}</div><div class='tw-label'>元</div>")]
+    st.markdown("<div class='tw-section'>💼 帳面資產總覽</div>" + bento(tiles, 5), unsafe_allow_html=True)
     live_stamp(live)
     if not positions:
         st.info("尚未輸入持倉。請在左側「⭐ 自選股管理 → 💰 編輯持倉成本」填入持有股數與買入均價。")
@@ -3382,17 +3564,21 @@ def stock_live_block(symbol: str) -> None:
     rt_map = mis_quotes([symbol])
     if pos := st.session_state.positions.get(symbol):
         if c := live_calcs({symbol: pos}, rt_map).get(symbol):
-            with st.container(key="tw_card_hold_live"):
-                h2, h1, h3 = st.columns([1.35, 1, 1])
-                pc = pnl_color(c["net"])
-                h2.markdown(big_number("即時預估淨損益", f"{c['net']:+,.0f} 元", pc,
-                                       f"<span style='color:{pc};font-weight:600'>{c['net_pct']:+.2f}%</span>"
-                                       "　已預扣賣出手續費與證交稅（券商：" + html.escape(str(fee_rule()["label"])) + "）",
-                                       large=True), unsafe_allow_html=True)
-                h1.markdown(big_number("持倉即時市值", f"{c['market_value']:,.0f} 元", NEUTRAL,
-                                       f"現價 {c['price']:,.2f}"), unsafe_allow_html=True)
-                h3.markdown(big_number("含次月退傭實拿", f"{c['net_rebate']:+,.0f} 元", pnl_color(c["net_rebate"])),
-                            unsafe_allow_html=True)
+            nt = tone_of(c["net"])
+            hero = tile("💰 即時預估淨損益",
+                        f"<div class='tw-big tw-num {tcls(nt)}'>{c['net']:+,.0f}"
+                        f"<span style='font-size:.45em;opacity:.7'> 元</span></div>"
+                        + chip(f"{arrow_of(c['net_pct'])} {abs(c['net_pct']):.2f}%", nt)
+                        + "<div class='tw-note'>已預扣賣出手續費與證交稅（券商：" + esc(fee_rule()["label"]) + "）</div>",
+                        nt, "span2 hero")
+            st.markdown(bento([
+                hero,
+                tile("持倉即時市值", f"<div class='tw-mid tw-num'>{c['market_value']:,.0f}</div>"
+                                     f"<div class='tw-label'>元｜現價 <span class='tw-num'>{c['price']:,.2f}</span></div>"),
+                tile("含次月退傭實拿", f"<div class='tw-mid tw-num {tcls(tone_of(c['net_rebate']))}'>"
+                                       f"{c['net_rebate']:+,.0f}</div><div class='tw-label'>元</div>",
+                     tone_of(c["net_rebate"])),
+            ], 4), unsafe_allow_html=True)
     render_firsthand_radar(firsthand_data(symbol, rt_map))
     live_stamp(live)
 
@@ -4446,13 +4632,24 @@ def page_stock() -> None:
     vol_ratio = last["Volume"] / full["Volume"].iloc[-21:-1].mean()
 
     st.title(f"📈 個股深度分析工作區：{name}（{symbol}）")
-    st.markdown(  # 報價卡：收盤價最大、漲跌金額與漲跌幅以紅漲綠跌膠囊呈現；名稱經 html.escape
-        f"<div class='tw-quote' style='--tw-accent:{tint(color, 0.45)}'><div><div class='tw-kpi-label'>{html.escape(name)} · {html.escape(symbol)}｜"
-        f"最新收盤價（資料日期 {full.index[-1]:%Y-%m-%d}）</div>"
-        f"<div class='tw-quote-price' style='color:{color}'>{last['Close']:,.2f}</div></div>"
-        f"<div><div class='tw-kpi-label'>漲跌金額｜漲跌幅</div>"
-        f"<span class='tw-chip' style='color:{color};background:{tint(color)}'>{arrow} {abs(change):,.2f}"
-        f"　{arrow} {abs(pct):.2f}%</span></div></div>", unsafe_allow_html=True)
+    qt = tone_of(change)
+    hero = tile(f"{esc(name)} · {esc(symbol)}",
+                f"<div class='tw-label'>最新收盤價（資料日期 {full.index[-1]:%Y-%m-%d}）</div>"
+                f"<div class='tw-big tw-num {tcls(qt)}' style='font-size:2.85rem'>{last['Close']:,.2f}</div>"
+                + chip(f"{arrow} {abs(change):,.2f}<span style='opacity:.45'>｜</span>{arrow} {abs(pct):.2f}%", qt)
+                + "<div class='tw-label' style='margin-top:.2rem'>漲跌金額｜漲跌幅（較前一交易日）</div>",
+                qt, "span2 row2 hero")
+    st.markdown(bento([  # Hero 報價看板：收盤價最大，右側四格為關鍵價位與量能（皆為既有計算結果）
+        hero,
+        tile("20 日支撐", f"<div class='tw-mid tw-num'>{support:,.2f}</div>"
+                          f"<div class='tw-label'>距現價 <span class='tw-num'>{(support / last['Close'] - 1) * 100:+.1f}%</span></div>"),
+        tile("20 日壓力", f"<div class='tw-mid tw-num'>{resistance:,.2f}</div>"
+                          f"<div class='tw-label'>距現價 <span class='tw-num'>{(resistance / last['Close'] - 1) * 100:+.1f}%</span></div>"),
+        tile("量比", f"<div class='tw-mid tw-num'>{vol_ratio:.2f} 倍</div><div class='tw-label'>今日量 ÷ 近 20 日均量</div>"),
+        tile("MA60 季線", f"<div class='tw-mid tw-num'>{last['MA60']:,.2f}</div>"
+                          f"<div class='tw-label'>收盤{'站上' if last['Close'] >= last['MA60'] else '跌破'}季線</div>",
+             "bull" if last["Close"] >= last["MA60"] else "bear"),
+    ], 4), unsafe_allow_html=True)
     render_global_bar(load_global_indicators())  # 🌐 國際風向球
     live = live_toggle("live_stock")
     with st.spinner("讀取官方重訊、三大法人與量能異動…"):

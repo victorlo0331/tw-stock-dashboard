@@ -1,0 +1,7 @@
+# 🎨 字型設定（只放字型，不放任何金鑰；金鑰一律在 secrets.toml／Streamlit Cloud Secrets）
+# Streamlit 每個字型屬性只能載入一個樣式表：內文載入 Inter、標題載入 Noto Sans TC、等寬數字載入 JetBrains Mono；
+# 名稱寫成字型清單，英數字用 Inter／JetBrains Mono，中文自動落到 Noto Sans TC。
+[theme]
+font = "Inter, 'Noto Sans TC':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Inter, 'Noto Sans TC':https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap"
+codeFont = "'JetBrains Mono', 'Noto Sans TC':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&display=swap"
