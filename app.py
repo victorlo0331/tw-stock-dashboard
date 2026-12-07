@@ -1392,6 +1392,147 @@ def big_number(label: str, value: str, color: str, sub: str | None = None, large
             + (f"<div class='tw-kpi-sub'>{sub}</div>" if sub else "") + "</div>")
 
 
+# ---------------------------------------------------------------------
+# 🎨 介面外觀與主題配色（只產生固定格式的 CSS；所有顏色先以 #RRGGBB 白名單驗證）
+# ---------------------------------------------------------------------
+UI_THEMES = {  # 代號: (選單名稱, 背景主色, 卡片底色, 強調色, 主文字色)
+    "night": ("🌌 彭博極夜黑（預設）", "#0B0E14", "#141923", "#F59E0B", "#E6E9EF"),
+    "ocean": ("🌊 深海量化藍（TradingView 風）", "#0F172A", "#1E293B", "#38BDF8", "#E2E8F0"),
+    "light": ("☀️ 現代極簡亮白（Linear Light）", "#F8FAFC", "#FFFFFF", "#4F46E5", "#0F172A"),
+    "custom": ("🎨 自訂調色盤（自由選色）", None, None, None, None),
+}
+UI_DEFAULT = "night"
+UI_CUSTOM_DEFAULTS = {"ui_bg": "#0B0E14", "ui_accent": "#38BDF8"}
+UI_PARAM = {"ui_bg": "ubg", "ui_accent": "uac"}
+HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}")
+TEXT_DARK, TEXT_LIGHT = "#0F172A", "#E8ECF3"
+
+
+def valid_hex(v) -> str | None:
+    """只接受 #RRGGBB（網址參數可省略 #）；其他一律視為無效，避免把任意字串注入 CSS。"""
+    v = str(v or "").strip()
+    v = v if v.startswith("#") else "#" + v
+    return v.upper() if HEX_RE.fullmatch(v) else None
+
+
+def _rgb(h: str) -> tuple[int, int, int]:
+    return int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)
+
+
+def luminance(h: str) -> float:
+    """WCAG 相對亮度（0 黑～1 白）。"""
+    def ch(c: int) -> float:
+        c = c / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = _rgb(h)
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a: str, b: str) -> float:
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def mix(a: str, b: str, t: float) -> str:
+    """a、b 兩色混合，t＝b 的比例。"""
+    return "#" + "".join(f"{round(x + (y - x) * t):02X}" for x, y in zip(_rgb(a), _rgb(b)))
+
+
+def init_ui_theme() -> None:
+    """第一次載入時由網址參數 ui／ubg／uac 還原配色；無效值改用預設。"""
+    if "ui_theme" not in st.session_state:
+        q = st.query_params.get("ui", UI_DEFAULT)
+        st.session_state.ui_theme = q if q in UI_THEMES else UI_DEFAULT
+    for key, default in UI_CUSTOM_DEFAULTS.items():
+        if key not in st.session_state:
+            st.session_state[key] = valid_hex(st.query_params.get(UI_PARAM[key])) or default
+
+
+def ui_palette() -> dict:
+    """目前配色：背景／卡片／側邊欄／強調色／主文字色，並依背景亮度自動決定深色或淺色文字。"""
+    key = st.session_state.get("ui_theme", UI_DEFAULT)
+    key = key if key in UI_THEMES else UI_DEFAULT
+    if key == "custom":
+        bg = valid_hex(st.session_state.get("ui_bg")) or UI_CUSTOM_DEFAULTS["ui_bg"]
+        accent = valid_hex(st.session_state.get("ui_accent")) or UI_CUSTOM_DEFAULTS["ui_accent"]
+        text = TEXT_DARK if contrast(bg, TEXT_DARK) >= contrast(bg, TEXT_LIGHT) else TEXT_LIGHT
+        dark = text == TEXT_LIGHT
+        card = (mix(bg, "#FFFFFF", 0.06) if dark
+                else mix(bg, "#000000", 0.03) if luminance(bg) > 0.9 else mix(bg, "#FFFFFF", 0.6))
+    else:
+        _, bg, card, accent, text = UI_THEMES[key]
+        dark = luminance(bg) < 0.4
+    sidebar = mix(bg, card, 0.55) if dark else mix(bg, TEXT_DARK, 0.03)
+    accent_text = "#0B0E14" if contrast(accent, "#0B0E14") >= contrast(accent, "#FFFFFF") else "#FFFFFF"
+    return {"key": key, "bg": bg, "card": card, "sidebar": sidebar, "accent": accent, "accent_text": accent_text,
+            "text": text, "dark": dark}
+
+
+def palette_css(pal: dict) -> str:
+    """把配色寫成 CSS 變數並覆寫 Streamlit 主畫面、側邊欄、輸入元件與按鈕；台股紅漲綠跌色不受配色影響。"""
+    d = pal["dark"]
+    line = "rgba(255,255,255,.08)" if d else "rgba(15,23,42,.10)"
+    line_h = "rgba(255,255,255,.16)" if d else "rgba(15,23,42,.22)"
+    up, down = ("#FF4D4F", "#00C853") if d else ("#E5383B", "#0B8A43")
+    return f"""<style>
+:root{{--bg-main:{pal['bg']};--bg-card:{pal['card']};--bg-sidebar:{pal['sidebar']};--accent-color:{pal['accent']};
+  --accent-text:{pal['accent_text']};--text-primary:{pal['text']};
+  --tw-surface:var(--bg-card);--tw-surface-hover:color-mix(in srgb,var(--bg-card) 93%,var(--text-primary));
+  --tw-line:{line};--tw-line-hover:{line_h};--tw-up-text:{up};--tw-down-text:{down};
+  --tw-pill:{'rgba(255,255,255,.10)' if d else '#FFFFFF'};--tw-track:{'rgba(255,255,255,.05)' if d else 'rgba(15,23,42,.05)'};
+  --tw-gold-text:{'#F5B700' if d else '#B07D00'};color-scheme:{'dark' if d else 'light'}}}
+.stApp,[data-testid="stAppViewContainer"],[data-testid="stHeader"],[data-testid="stBottomBlockContainer"]{{
+  background-color:var(--bg-main)!important}}
+[data-testid="stSidebar"],[data-testid="stSidebarContent"]{{background-color:var(--bg-sidebar)!important}}
+[data-testid="stApp"] :is([data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"],[data-testid="stMetricLabel"],
+  [data-testid="stMetricValue"],[data-testid="stRadioOption"],[data-testid="stCheckbox"],[data-testid="stTab"],
+  [data-testid="stExpander"] summary,h1,h2,h3,h4,h5,h6):not([data-testid^="stAlert"] *){{color:var(--text-primary)}}
+[data-testid="stApp"] [data-testid="stCaptionContainer"]:not([data-testid^="stAlert"] *){{
+  color:color-mix(in srgb,var(--text-primary) 62%,transparent)}}
+[data-testid="stApp"] .tw-up{{color:var(--tw-up-text)}}[data-testid="stApp"] .tw-down{{color:var(--tw-down-text)}}
+[data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],[data-baseweb="select"]>div,
+[data-testid="stNumberInputContainer"],[data-testid="stExpander"] details{{background-color:var(--bg-card)!important;
+  border-color:var(--tw-line)!important}}
+[data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] div,
+[data-testid="stNumberInput"] input{{color:var(--text-primary)!important;-webkit-text-fill-color:var(--text-primary)}}
+[data-testid="stNumberInputStepDown"],[data-testid="stNumberInputStepUp"]{{background-color:var(--bg-card)!important;
+  color:var(--text-primary)!important}}
+[data-baseweb="popover"] :is(ul,[role="listbox"],[data-baseweb="menu"],[data-baseweb="calendar"]){{
+  background-color:var(--bg-card)!important;color:var(--text-primary)!important}}
+[data-baseweb="popover"] li{{color:var(--text-primary)!important}}
+[data-testid="stBaseButton-secondary"],[data-testid="stBaseButton-secondaryFormSubmit"]{{
+  background-color:var(--bg-card);color:var(--text-primary);border-color:var(--tw-line)}}
+[data-testid="stBaseButton-primary"],[data-testid="stBaseButton-primaryFormSubmit"]{{background-color:var(--accent-color)!important;
+  border-color:var(--accent-color)!important;color:var(--accent-text)!important}}
+[data-testid="stBaseButton-primary"] p,[data-testid="stBaseButton-primaryFormSubmit"] p{{color:var(--accent-text)!important}}
+[class*="st-key-tw_card"] .tw-tile{{background-color:var(--bg-main)}}
+.st-key-tw_nav [data-testid="stRadioOption"][data-selected]::before,
+.st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked)::before{{background:var(--accent-color);
+  box-shadow:0 0 10px var(--accent-color)}}
+[class*="st-key-tw_wl_on_"]{{border-color:color-mix(in srgb,var(--accent-color) 55%,transparent);
+  box-shadow:inset 3px 0 0 var(--accent-color),var(--tw-shadow)}}
+[data-testid="stTab"][data-selected] .react-aria-SelectionIndicator{{
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--accent-color) 45%,transparent),0 0 14px -4px var(--accent-color)!important}}
+@media (hover:hover) and (pointer:fine){{
+  [data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-primaryFormSubmit"]:hover{{
+    box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-color) 28%,transparent),0 6px 16px -8px var(--accent-color)!important}}}}
+</style>"""
+
+
+def show_chart(fig, **kw) -> None:
+    """所有 Plotly 圖表統一走這裡：底色、文字與格線跟著目前配色，避免深色頁面出現白色圖表方塊或看不清的文字。
+    K 線、損益等紅漲綠跌顏色由各圖表自行指定，不受影響。"""
+    pal = ui_palette()
+    grid = "rgba(255,255,255,0.08)" if pal["dark"] else "rgba(15,23,42,0.08)"
+    fig.update_layout(paper_bgcolor=pal["card"], plot_bgcolor=pal["card"], font_color=pal["text"],
+                      title_font_color=pal["text"], legend_font_color=pal["text"])
+    fig.update_xaxes(gridcolor=grid, zerolinecolor=grid, linecolor=grid, tickfont_color=pal["text"],
+                     title_font_color=pal["text"])
+    fig.update_yaxes(gridcolor=grid, zerolinecolor=grid, linecolor=grid, tickfont_color=pal["text"],
+                     title_font_color=pal["text"])
+    st.plotly_chart(fig, **kw)
+
+
 TONE_LABEL = {"bull": "偏多", "bear": "偏空", "flat": "中性"}
 
 
@@ -2464,6 +2605,17 @@ USER_MANUAL: list[tuple[str, str]] = [
   以及持股與自選股的內部人申報賣股預警（判讀方式見第 7️⃣ 節）。
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
   總投入成本、目前總市值、可用現金餘額。
+- 🎨 **介面外觀與配色**（左側工具列最下方「🎨 介面外觀與配色」折疊區）：
+  - 4 種配色：🌌 **彭博極夜黑**（預設，背景 #0B0E14、卡片 #141923、琥珀金強調色 #F59E0B）、
+    🌊 **深海量化藍**（#0F172A／#1E293B／亮藍 #38BDF8）、☀️ **現代極簡亮白**（#F8FAFC／白色卡片／靛藍 #4F46E5、深灰文字 #0F172A）、
+    🎨 **自訂調色盤**（自選「背景主色」與「主題強調色」，預設 #0B0E14 與 #38BDF8）。
+  - 配色會套用到主畫面、側邊欄、卡片、輸入框、按鈕與所有圖表底色；**強調色**用於左側導覽選中指示條、主要按鈕、選中分頁外框與目前自選股的邊條。
+  - 自訂背景時，系統依 WCAG 亮度公式自動選擇深色或淺色主文字（取對比較高者，並顯示對比值），不會出現白底白字；卡片與側邊欄顏色由背景自動推算。
+  - **台股紅漲綠跌不受配色影響**：上漲／獲利一律紅色、下跌／虧損一律綠色（深色配色用亮紅 #FF4D4F／亮綠 #00C853，亮白配色用較深的紅綠以維持可讀性）；
+    多空狀態光條的金色（中性）也固定不變。
+  - 選擇記在網址參數 `ui`（自訂時另有 `ubg`、`uac`，不含 #），重新整理或加入書籤都會保留；網址中的顏色只接受 6 碼色碼，其他值自動改回預設。
+  - 表格（`st.dataframe`）與提示框（成功／警告／錯誤）的底色由 Streamlit 內建主題決定，不隨配色變化，但文字一律清楚可讀；
+    想讓表格也變深色或淺色，可在右上角「⋮ → Settings」選擇 Dark／Light。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
     （字型由 Google Fonts 載入，載入前先以系統字型顯示）。
@@ -2475,7 +2627,7 @@ USER_MANUAL: list[tuple[str, str]] = [
     國際風向球小卡則是紅＝順風、綠＝逆風、金＝中性。
   - **分頁**改為膠囊分段控制器，選中的分頁以白色（深色主題為半透明）底卡標示並平滑滑動；按鈕游標移入時邊框出現淡淡光暈，按下時微縮。
   - **側邊欄自選股**改為卡片列表，目前分析中的股票以金色左邊條與「▶」標示。
-  - **側邊欄功能導航選單**改為緊湊導覽列（不顯示單選圈圈）：目前所在頁面以淡底卡片、粗體與左側 3px 金色指示條標示，
+  - **側邊欄功能導航選單**改為緊湊導覽列（不顯示單選圈圈）：目前所在頁面以淡底卡片、粗體與左側 3px 強調色指示條標示，
     游標移入其他項目時背景微亮；「圖表區間」等其他選項維持原樣。
   - 使用滑鼠時，卡片在游標移入時約 0.18 秒內上浮 2px、邊框與陰影加深；手機觸控不觸發 hover。
     系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
@@ -2917,6 +3069,21 @@ with st.sidebar:
         model = st.selectbox("模型", GEMINI_MODELS, index=0)
     st.caption("資料來源：Yahoo Finance、Google News（股價約有 15–20 分鐘延遲）")
 
+    st.divider()
+    init_ui_theme()
+    with st.expander("🎨 介面外觀與配色", expanded=False):
+        st.selectbox("主題配色", list(UI_THEMES), key="ui_theme", format_func=lambda k: UI_THEMES[k][0],
+                     help="只改變畫面配色；台股紅漲綠跌顏色在任何配色下都不變。選擇會記在網址中，重新整理後保留。")
+        if st.session_state.ui_theme == "custom":
+            c_bg, c_ac = st.columns(2)
+            c_bg.color_picker("背景主色", key="ui_bg")
+            c_ac.color_picker("主題強調色", key="ui_accent",
+                              help="控制左側導覽選中指示條、主要按鈕、選中分頁與目前自選股的亮色。")
+            pal = ui_palette()
+            st.caption(f"文字已依背景亮度自動切換為{'淺色' if pal['dark'] else '深色'}"
+                       f"（對比 {contrast(pal['bg'], pal['text']):.1f}:1）。")
+st.markdown(palette_css(ui_palette()), unsafe_allow_html=True)  # 顏色皆已通過 #RRGGBB 白名單
+
 # 同步到網址參數，加入書籤即可保存自選股與目前查看的股票
 st.query_params["wl"] = ",".join(st.session_state.watchlist)
 if st.session_state.positions:
@@ -2935,6 +3102,13 @@ elif "cash" in st.query_params:
 st.query_params["budget"] = str(st.session_state.budget)
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
+st.query_params["ui"] = st.session_state.get("ui_theme", UI_DEFAULT)
+for _k, _param in UI_PARAM.items():  # 自訂調色盤才記錄顏色（不含 #）
+    _v = valid_hex(st.session_state.get(_k))
+    if st.session_state.get("ui_theme") == "custom" and _v:
+        st.query_params[_param] = _v[1:]
+    elif _param in st.query_params:
+        del st.query_params[_param]
 cloud_save()  # ☁️ 登入者：自選股／持倉／現金／券商有變動時即時 upsert 到 Supabase
 
 # =====================================================================
@@ -3159,7 +3333,7 @@ def render_valuation_river(symbol: str, full: pd.DataFrame) -> None:
         fig.update_layout(title="📈 月營收年增率（YoY）雙線動能", height=340, hovermode="x unified",
                           yaxis=dict(title="YoY（%）", ticksuffix="%"), margin=dict(l=10, r=10, t=50, b=10),
                           legend=dict(orientation="h", y=-0.2))
-        st.plotly_chart(fig, width="stretch")
+        show_chart(fig, width="stretch")
 
     # 💹 本益比／股價淨值比河流圖
     if not river:
@@ -3185,7 +3359,7 @@ def render_valuation_river(symbol: str, full: pd.DataFrame) -> None:
     r1.metric(f"目前{unit}", f"{river['current']:.2f} 倍")
     r2.metric(f"位於近 2 年分位", f"{river['rank']:.0f}%", help="0% 最便宜、100% 最貴（以近 2 年每日數值排序）")
     r3.metric(base_name, f"{river['base']:,.2f} 元", help=f"＝最新收盤 ÷ {unit}")
-    st.plotly_chart(fig, width="stretch")
+    show_chart(fig, width="stretch")
     st.caption(f"資料期間 {river['start']:%Y-%m-%d} 至 {river['end']:%Y-%m-%d}。{unit}取自證交所 BWIBBU／櫃買個股本益比日資料"
                f"（本益比以近 4 季 EPS 計算），{base_name}＝每日收盤 ÷ {unit}。河流帶僅供評價位置參考，不構成投資建議。")
 
@@ -3266,7 +3440,7 @@ def render_tdcc_chart(symbol: str) -> None:
                       hovermode="x unified", margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.2))
     fig.update_yaxes(title_text="千張大戶（%）", ticksuffix="%", secondary_y=False)
     fig.update_yaxes(title_text="散戶（%）", ticksuffix="%", secondary_y=True)
-    st.plotly_chart(fig, width="stretch")
+    show_chart(fig, width="stretch")
     st.caption("資料來源：集保結算所集保戶股權分散表（每週五資料日），由 GitHub Actions 每週存一份快照累積；"
                "千張大戶＝持股超過 1,000 張（1,000,001 股以上），散戶＝10 張（10,000 股）以下，比例以集保庫存股數計算。"
                "中間缺週時不判斷燈號。")
@@ -3624,7 +3798,10 @@ def load_backtest_range(symbol: str, start: date, end: date) -> pd.DataFrame:
                                    auto_adjust=False)
     if df.empty:
         return df
-    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    # 開盤前／盤中 Yahoo 可能先給當日空白列（價格為 NaN），會讓損益換算失敗，一律剔除
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if df.empty:
+        return df
     df.index = df.index.tz_localize(None)
     return add_indicators(df)
 
@@ -3746,7 +3923,7 @@ def render_backtest(symbol: str, name: str) -> None:
     fig.update_layout(title="📈 模擬總資金（元）每日變化", height=420, hovermode="x unified",
                       yaxis=dict(title="總資金（元）", tickformat=",.0f", ticksuffix=" 元"),
                       margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.15))
-    st.plotly_chart(fig, width="stretch")
+    show_chart(fig, width="stretch")
 
     st.markdown("#### 📜 當時判斷與交易明細")
     rows = []
@@ -4747,7 +4924,7 @@ def page_stock() -> None:
                     },
                 ))
                 gauge.update_layout(height=280, margin=dict(l=20, r=20, t=60, b=10))
-                st.plotly_chart(gauge, width="stretch")
+                show_chart(gauge, width="stretch")
             with f_col:
                 st.markdown("**評分依據**（基準 50 分）")
                 st.dataframe(
@@ -4832,7 +5009,7 @@ def page_stock() -> None:
             )
             fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
             fig.update_yaxes(range=[0, 100], row=3, col=1)
-            st.plotly_chart(fig, width="stretch")
+            show_chart(fig, width="stretch")
             render_valuation_river(symbol, full)
             render_tdcc_chart(symbol)
 
@@ -4990,11 +5167,11 @@ def page_stock() -> None:
                       f"{summ['var95_pct'] * 100:+.1f}%", delta_color="inverse",
                       help=f"有 95% 的模擬路徑到期價格高於此價；最差 5% 情境的平均價（CVaR）為 {summ['cvar95_price']:,.2f}。")
 
-            st.plotly_chart(fan_chart(full, view, summ), width="stretch")
+            show_chart(fan_chart(full, view, summ), width="stretch")
 
             h_col, s_col = st.columns([1.3, 1])
             with h_col:
-                st.plotly_chart(final_hist_chart(view["final"], summ), width="stretch")
+                show_chart(final_hist_chart(view["final"], summ), width="stretch")
             with s_col:
                 st.markdown("**模擬參數與分位數**")
                 drift_text = "0%（零漂移）" if zero_drift else f"{params['ann_return'] * 100:+.1f}%"

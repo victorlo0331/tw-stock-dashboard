@@ -13,7 +13,7 @@
 - 手冊說明必須與網站最新功能 100% 一致，不可遺漏；手冊只能描述程式中實際存在的功能、參數與數值。
 
 ## 3. 資安與記憶規範
-- 自選股、持倉成本、可用資金、券商與預算透過網址參數（`st.query_params`：`wl`、`pos`、`cash`、`broker`、`bfee`、`budget`、頁面 `p` 等）
+- 自選股、持倉成本、可用資金、券商與預算透過網址參數（`st.query_params`：`wl`、`pos`、`cash`、`broker`、`bfee`、`budget`、頁面 `p`、配色 `ui`／`ubg`／`uac` 等）
   與瀏覽器 localStorage 同步保存，修改時不可破壞此機制。
 - **絕對不可將任何 API Key 寫死在程式碼中**；金鑰只能從 Streamlit Secrets／環境變數讀取，或由使用者在頁面手動輸入。
 - `.streamlit/config.toml` 會提交到 Git，**只能放主題／字型設定**（目前載入 Google Fonts：Inter、Noto Sans TC、JetBrains Mono）；金鑰只放 `.streamlit/secrets.toml`（已列入 `.gitignore`）或 Streamlit Cloud Secrets。
