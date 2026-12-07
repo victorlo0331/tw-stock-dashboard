@@ -165,35 +165,63 @@ st.set_page_config(page_title="台股新聞波動雷達 + AI 買賣點分析", p
 
 # 視覺系統：同一套卡片／圓角／字級／等寬數字；只用中性半透明色，淺色與深色主題都適用。純靜態字串，不插入任何使用者輸入。
 THEME_CSS = """<style>
-:root{--tw-line:rgba(128,128,128,.16);--tw-surface:rgba(128,128,128,.045);--tw-radius:14px}
+:root{
+  --tw-ease:cubic-bezier(0.23,1,0.32,1);   /* 強 ease-out：一觸即回饋，不拖泥帶水 */
+  --tw-line:rgba(128,128,128,.16);--tw-line-hover:rgba(128,128,128,.30);
+  --tw-surface:rgba(128,128,128,.045);--tw-surface-hover:rgba(128,128,128,.065);
+  --tw-radius:16px;--tw-radius-sm:12px;
+  --tw-shadow:0 1px 2px rgba(0,0,0,.04),0 1px 1px rgba(0,0,0,.02);
+  --tw-shadow-hover:inset 0 1px 0 rgba(255,255,255,.07),0 1px 2px rgba(0,0,0,.05),0 8px 22px -12px rgba(0,0,0,.22)}
 [data-testid="stMetricValue"],[data-testid="stMetricDelta"],.tw-kpi-value,.tw-quote-price,.tw-chip,.tw-num{
   font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
 [data-testid="stMetricLabel"] p{font-size:.8rem;opacity:.68;letter-spacing:.02em}
 [data-testid="stMetricValue"]{font-weight:650;letter-spacing:-.01em}
-[class*="st-key-tw_card"]{background:var(--tw-surface);border:1px solid var(--tw-line);border-radius:var(--tw-radius);
-  padding:1.15rem 1.3rem 1rem}
+/* 卡片：柔和底色＋極淡陰影；不可點擊，所以 hover 只變邊框、陰影與頂緣微光，不位移 */
+[class*="st-key-tw_card"],.tw-quote,.tw-mini{
+  border:1px solid var(--tw-line);background-color:var(--tw-surface);box-shadow:var(--tw-shadow);
+  transition:border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
+[class*="st-key-tw_card"]{border-radius:var(--tw-radius);padding:1.3rem 1.45rem 1.15rem}
 [class*="st-key-tw_card"]:not([class*="st-key-tw_card_news"]) [data-testid="stColumn"]+[data-testid="stColumn"]{
-  border-left:1px solid var(--tw-line);padding-left:1.1rem}
+  border-left:1px solid var(--tw-line);padding-left:1.15rem}
 @media (max-width:640px){
+  [class*="st-key-tw_card"]{padding:1.05rem 1.05rem .95rem}
   [class*="st-key-tw_card"] [data-testid="stColumn"]+[data-testid="stColumn"]{border-left:0;padding-left:0;
-    border-top:1px solid var(--tw-line);padding-top:.6rem}}
-.tw-card-title{font-size:1.06rem;font-weight:650;letter-spacing:.01em;margin:0 0 .35rem}
+    border-top:1px solid var(--tw-line);padding-top:.65rem}}
+[class*="st-key-tw_card"] [data-testid="stDataFrame"]{border-radius:var(--tw-radius-sm);overflow:hidden}
+.tw-card-title{font-size:1.06rem;font-weight:650;letter-spacing:.01em;margin:0 0 .45rem}
 .tw-kpi-label{font-size:.8rem;opacity:.68;letter-spacing:.02em;margin-bottom:.2rem}
 .tw-kpi-value{font-size:1.65rem;font-weight:650;line-height:1.15;letter-spacing:-.01em}
 .tw-kpi-value.lg{font-size:2.15rem}
-.tw-kpi-sub{font-size:.8rem;opacity:.62;margin-top:.25rem}
-.tw-quote{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.4rem 1.1rem;background:var(--tw-surface);
-  border:1px solid var(--tw-line);border-radius:var(--tw-radius);padding:1.1rem 1.35rem;margin:.2rem 0 .9rem}
+.tw-kpi-sub{font-size:.8rem;opacity:.62;margin-top:.3rem}
+.tw-quote{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.5rem 1.25rem;border-radius:var(--tw-radius);
+  padding:1.2rem 1.5rem;margin:.25rem 0 1rem}
 .tw-quote-price{font-size:2.9rem;font-weight:700;line-height:1;letter-spacing:-.02em}
-.tw-chip{display:inline-block;font-size:1.05rem;font-weight:650;padding:.32rem .7rem;border-radius:999px;margin-bottom:.2rem}
-.tw-mini{border:1px solid var(--tw-line);background:var(--tw-surface);border-radius:10px;padding:.5rem .7rem;line-height:1.4}
+.tw-chip{display:inline-block;font-size:1.05rem;font-weight:650;padding:.34rem .75rem;border-radius:999px;margin-bottom:.2rem;
+  transition:box-shadow 150ms var(--tw-ease)}
+.tw-mini{border-radius:var(--tw-radius-sm);padding:.55rem .75rem;line-height:1.4}
 .tw-mini .n{font-size:.75rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:650}.tw-mini .w{font-size:.74rem}
 .tw-row{font-size:.93rem;line-height:1.7;margin:.15rem 0}
 .tw-tag{display:inline-block;font-size:.78rem;opacity:.72;min-width:7.5em}
 .tw-sub{font-size:.8rem;opacity:.6}
-.stButton button{transition:transform .12s ease-out}
-.stButton button:active{transform:translateY(1px) scale(.985)}
-@media (prefers-reduced-motion:reduce){.stButton button{transition:none}.stButton button:active{transform:none}}
+/* 多空燈號徽章：hover 時以自身顏色描一圈淡光 */
+span.stMarkdownBadge{transition:box-shadow 150ms var(--tw-ease),filter 150ms var(--tw-ease)}
+/* 按鈕：按下 160ms 縮到 0.97（觸控裝置也有回饋）；hover 只加淡陰影 */
+.stButton button{transition:transform 160ms var(--tw-ease),box-shadow 180ms var(--tw-ease),
+  border-color 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
+.stButton button:active{transform:scale(.97)}
+/* hover 只在有滑鼠的裝置啟用，避免手機點擊後殘留 hover 狀態 */
+@media (hover:hover) and (pointer:fine){
+  [class*="st-key-tw_card"]:hover,.tw-mini:hover{border-color:var(--tw-line-hover);background-color:var(--tw-surface-hover);
+    box-shadow:var(--tw-shadow-hover)}
+  .tw-quote:hover{border-color:var(--tw-accent,var(--tw-line-hover));background-color:var(--tw-surface-hover);
+    box-shadow:var(--tw-shadow-hover)}
+  .tw-quote:hover .tw-chip{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 30%,transparent)}
+  span.stMarkdownBadge:hover{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 35%,transparent);filter:saturate(1.15)}
+  .stButton button:hover{box-shadow:0 1px 2px rgba(0,0,0,.06),0 4px 12px -6px rgba(0,0,0,.18)}}
+/* 減少動態效果：保留顏色／陰影過渡（幫助辨識），移除縮放位移 */
+@media (prefers-reduced-motion:reduce){
+  .stButton button{transition:box-shadow 180ms var(--tw-ease),border-color 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
+  .stButton button:active{transform:none}}
 </style>"""
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -2257,6 +2285,8 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 🎨 **版面**：首頁與個股工作區頂部的雷達、資產與持倉卡片採同一套柔和卡片樣式，數字一律等寬對齊；
   籌碼雷達表格中外資／投信買賣超與漲跌% 以紅（正）綠（負）字標示，空值顯示「—」。
   個股工作區頂部報價卡以大字顯示最新收盤價（紅漲綠跌），旁邊膠囊標示漲跌金額與漲跌幅。
+  使用滑鼠時，卡片、國際風向球小卡與多空燈號徽章在游標移入時會以約 0.15～0.18 秒淡淡加深邊框與陰影（報價卡邊框帶紅漲綠跌色調），
+  卡片不會位移；按鈕按下時輕微內縮。手機觸控不觸發 hover 效果；系統開啟「減少動態效果」時取消按鈕縮放，只保留顏色變化。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
@@ -4402,7 +4432,7 @@ def page_stock() -> None:
 
     st.title(f"📈 個股深度分析工作區：{name}（{symbol}）")
     st.markdown(  # 報價卡：收盤價最大、漲跌金額與漲跌幅以紅漲綠跌膠囊呈現；名稱經 html.escape
-        f"<div class='tw-quote'><div><div class='tw-kpi-label'>{html.escape(name)} · {html.escape(symbol)}｜"
+        f"<div class='tw-quote' style='--tw-accent:{tint(color, 0.45)}'><div><div class='tw-kpi-label'>{html.escape(name)} · {html.escape(symbol)}｜"
         f"最新收盤價（資料日期 {full.index[-1]:%Y-%m-%d}）</div>"
         f"<div class='tw-quote-price' style='color:{color}'>{last['Close']:,.2f}</div></div>"
         f"<div><div class='tw-kpi-label'>漲跌金額｜漲跌幅</div>"
