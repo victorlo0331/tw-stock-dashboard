@@ -2440,6 +2440,9 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
 | `/secret-leak-detector` | Claude Code 指令 | 人工判讀版金鑰掃描：檢查暫存區（無暫存時看未暫存變更）與是否誤加入 `.streamlit/secrets.toml`、`.env`、憑證檔，逐筆列出遮蔽後內容與修正方式；金鑰若曾 push 需到服務後台撤銷重發 |
 | `/sync-manual-auditor` | Claude Code 指令 | 掃描 `git diff` 修改到的函式、門檻、公式、排程與指令，比對 `USER_MANUAL`／`MANUAL_TIPS`，列出遺漏／過時／幽靈功能並附建議修訂文字 |
 | 🩺 API 存活健檢（`.github/workflows/api_health.yml` 執行 `api_health.py`） | GitHub Action | **每週日台灣時間 20:00**（也可手動 Run workflow）輕量 Ping 證交所 OpenAPI、證交所 T86、櫃買 OpenAPI、yfinance、Supabase（Auth 健康檢查端點）與 Gemini（模型清單，不耗生成額度）；任一失敗 workflow 亮紅燈，GitHub 會寄失敗通知；日誌只印狀態碼與耗時，不印金鑰；未設定 Supabase／Gemini Secrets 時略過 |
+| 🎨 `design-taste-frontend` | 外部 Skill（`Leonxlnx/taste-skill`） | 視覺設計美學原則（排版一致、邊界對齊、微互動、避免模板感）；已移除原檔會執行外部腳本的 hook，只在輸入 `/design-taste-frontend` 時載入，僅作參考 |
+| ✨ `emil-design-eng` | 外部 Skill（`emilkowalski/skills`） | Emil Kowalski 設計工程與微互動規範（按壓回饋、動畫時長與緩動曲線、減少動態效果）；純指引 |
+| 🎭 `playwright-cli` | 外部 Skill（`microsoft/playwright-cli`） | 自動化瀏覽器驗收與截圖：只測試部署在 Streamlit Cloud 的網站；CLI 只裝在開發者本機（不進 `requirements.txt`）；不連使用者自己的瀏覽器、不讀取或儲存 Cookie；截圖與快照存到已忽略的 `test-results/`、`.playwright-cli/`，不會上傳 |
 
 **📬 每週一自動驗收信**
 - GitHub Actions（`.github/workflows/weekly_review.yml` 執行 `weekly_review.py`）於**每週一台灣時間 09:00** 自動執行，

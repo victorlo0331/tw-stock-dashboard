@@ -2,3 +2,9 @@
 __pycache__/
 .streamlit/secrets.toml
 weekly_review_preview.html
+
+# Playwright 本機測試輸出（截圖、快照、錄影可能含個資，不得提交）
+test-results/
+playwright-report/
+.playwright-cli/
+.taste-skill/

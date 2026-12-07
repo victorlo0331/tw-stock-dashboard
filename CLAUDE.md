@@ -43,3 +43,12 @@
   新電腦需執行一次 `git config core.hooksPath .githooks` 啟用。**不得用 `--no-verify` 略過**，除非使用者明確要求。
 - `/secret-leak-detector`：commit 前人工判讀版金鑰掃描；`/sync-manual-auditor`：修改功能後比對 `USER_MANUAL`／`MANUAL_TIPS` 是否同步。
 - `.github/workflows/api_health.yml`（`api_health.py`）：每週日 UTC 12:00 Ping 證交所／櫃買／yfinance／Supabase／Gemini，日誌不得印出任何金鑰或 Header。
+
+## 7. 已安裝的外部開發 Skill（`.claude/skills/`，皆經首席風控審核後安裝）
+| Skill | 來源 | 審核 | 限制 |
+|---|---|---|---|
+| `design-taste-frontend`（`taste-skill/`） | `Leonxlnx/taste-skill` | ⚠️ 需設防 | 已移除原檔的 Stop hook（會從家目錄執行 `node gate.mjs`）；`disable-model-invocation: true`，只在使用者輸入 `/design-taste-frontend` 時載入；未安裝其 assets／scripts，僅作視覺設計原則參考 |
+| `emil-design-eng` | `emilkowalski/skills` | ✅ 通過 | 純設計指引；Streamlit 只能用 `st.markdown(..., unsafe_allow_html=True)` 局部套用 CSS，不得插入使用者輸入 |
+| `playwright-cli` | `microsoft/playwright-cli` | ⚠️ 需設防 | CLI（`@playwright/cli`）只用 `npm install -g` 裝在本機，**嚴禁寫入 `requirements.txt`**；已移除 `allowed-tools` 預先授權；只測 Streamlit Cloud 網址；禁止 attach 使用者瀏覽器、讀取／儲存 Cookie 與 storage state；輸出只放 `test-results/`、`.playwright-cli/`、`playwright-report/`（已列入 `.gitignore`） |
+- 更新這些外部 Skill 時，必須重新下載、逐行審查（惡意網址、讀取 `.env`／Secrets、hook、`allowed-tools`），並保留上述限制。
+
