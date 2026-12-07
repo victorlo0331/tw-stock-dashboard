@@ -1501,6 +1501,18 @@ def palette_css(pal: dict) -> str:
 [data-testid="stTextInputRootElement"],[data-testid="stTextAreaRootElement"],[data-testid="stSelectbox"] [data-baseweb="select"] div,
 [data-testid="stMultiSelect"] [data-baseweb="select"] div,[data-testid="stDateInput"] [data-baseweb="input"] div{{
   background-color:var(--bg-card)!important}}
+.react-aria-ComboBox [role="group"],[data-testid="stDateInput"] [role="group"]{{background-color:var(--bg-card)!important;
+  border-color:var(--tw-line)!important}}
+[data-testid="stApp"] :is(input,textarea):not([type="checkbox"]):not([type="radio"]){{color:var(--text-primary)!important;
+  -webkit-text-fill-color:var(--text-primary)!important;caret-color:var(--accent-color)}}
+[data-testid="stApp"] :is(input,textarea)::placeholder{{color:color-mix(in srgb,var(--text-primary) 45%,transparent)!important;
+  -webkit-text-fill-color:color-mix(in srgb,var(--text-primary) 45%,transparent)!important}}
+.react-aria-ComboBox button,[data-testid="stDateInput"] button{{color:var(--text-primary)!important}}
+.react-aria-Popover,.react-aria-Popover [role="listbox"],.react-aria-Popover [role="dialog"]{{
+  background-color:var(--bg-card)!important;color:var(--text-primary)!important;border-color:var(--tw-line)!important}}
+.react-aria-Popover [role="option"]{{color:var(--text-primary)!important}}
+.react-aria-Popover [role="option"]:is([data-focused],[data-hovered],[data-selected]){{
+  background-color:color-mix(in srgb,var(--text-primary) 12%,transparent)!important}}
 [data-testid="stRadioOption"]:not(:has(input:checked))>div>div:first-child:not([data-testid]){{
   background-color:var(--bg-card)!important;border-color:var(--tw-line-hover)!important}}
 [data-testid="stMarkdownContainer"] code,[data-testid="stCaptionContainer"] code{{
