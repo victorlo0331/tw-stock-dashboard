@@ -1498,6 +1498,13 @@ def palette_css(pal: dict) -> str:
   border-color:var(--tw-line)!important}}
 [data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] div,
 [data-testid="stNumberInput"] input{{color:var(--text-primary)!important;-webkit-text-fill-color:var(--text-primary)}}
+[data-testid="stTextInputRootElement"],[data-testid="stTextAreaRootElement"],[data-testid="stSelectbox"] [data-baseweb="select"] div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] div,[data-testid="stDateInput"] [data-baseweb="input"] div{{
+  background-color:var(--bg-card)!important}}
+[data-testid="stRadioOption"]:not(:has(input:checked))>div>div:first-child:not([data-testid]){{
+  background-color:var(--bg-card)!important;border-color:var(--tw-line-hover)!important}}
+[data-testid="stMarkdownContainer"] code,[data-testid="stCaptionContainer"] code{{
+  background-color:color-mix(in srgb,var(--text-primary) 9%,transparent);color:var(--text-primary)}}
 [data-testid="stNumberInputStepDown"],[data-testid="stNumberInputStepUp"]{{background-color:var(--bg-card)!important;
   color:var(--text-primary)!important}}
 [data-baseweb="popover"] :is(ul,[role="listbox"],[data-baseweb="menu"],[data-baseweb="calendar"]){{
