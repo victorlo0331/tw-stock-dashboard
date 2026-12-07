@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
@@ -2201,7 +2202,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
 3. **深度分析**：在自選股清單按「分析」或看板上的「🔎 深入分析此股」，進入 **📈 個股深度分析工作區**。
 4. **看五個分頁**：
-   - 📊 **K 線圖與 AI 買賣點**：技術指標、買賣點、止盈／停損價位與 AI 綜合解讀
+   - 📊 **K 線圖與 AI 買賣點**：技術指標、買賣點、止盈／停損價位、💹 月營收動能與本益比河流圖（按鈕載入）與 AI 綜合解讀
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
@@ -2272,6 +2273,19 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 🔴 **紅色虛線**：🎯 第一止盈（短線壓力區）、🚀 第二止盈（波段延伸區），標註距現價幅度 → 接近時可考慮分批獲利了結
 - 🟢 **綠色虛線**：🛑 停損防守位（支撐） → 收盤跌破應嚴格出場
 - 點線則為近 20 日支撐（綠）／壓力（紅）；搭配 MA5 移動停利保護獲利。
+
+**💹 月營收動能與本益比河流圖**（第 1 分頁「📊 技術線圖」正下方）
+- 按 **📥 載入月營收動能與 2 年本益比河流圖** 才會讀取（首次約 15～30 秒，之後快取：過去月份本益比 30 天、本月 1 小時、月營收 7 天）；
+  同一檔股票在本次瀏覽中載入後，切換回來會直接顯示。ETF 沒有月營收與本益比，只顯示說明。
+- **📈 月營收年增率（YoY）雙線動能**：資料來自公開資訊觀測站每月營收彙總表（上市 sii／上櫃 otc，KY 公司自動改查國外公司表），
+  取最近 14 個已公布月份。卡片顯示最新月份營收（億元）、單月 YoY、**近 3 個月 YoY 平均**與**近 12 個月 YoY 平均**（不足 12 個月顯示「—」）；
+  圖中長條為單月 YoY（紅＝成長、綠＝衰退），橘線為 3 個月平均、藍線為 12 個月平均。
+  - **🚀 營收動能加速期**：3 個月平均在**最新月份剛向上突破** 12 個月平均（上個月還在下方）；已在上方但不是本月新突破時，只提示「動能延續中」。
+- **💹 本益比河流圖（近 2 年）**：每日本益比取自證交所 `BWIBBU`（上市）／櫃買個股本益比（上櫃）日資料（以近 4 季 EPS 計算），
+  **TTM EPS＝每日收盤 ÷ 本益比**；河流帶＝每日 TTM EPS × 近 2 年本益比的 **20%、40%、60%、80% 分位數**，由下而上綠→黃→紅代表便宜到昂貴，黑線為收盤價。
+  卡片顯示目前本益比、位於近 2 年的分位（0% 最便宜、100% 最貴）與 TTM EPS。
+  - **防呆**：最新近 4 季 EPS ≤ 0（本益比無值）時，自動改用**股價淨值比（P/B）河流圖**（每股淨值＝收盤 ÷ 股價淨值比，河流帶＝每股淨值 × P/B 分位數），並以黃色提示。
+  - 任何一項資料讀不到時只顯示「暫無資料」提示，不影響其他區塊。河流帶僅供評價位置參考，不構成投資建議。
 
 **🎲 蒙地卡羅千次模擬（機率扇形圖）**
 - 以過去 1 年報酬與波動率模擬 1,000 條（可調 500～5,000）未來股價路徑。
@@ -2693,6 +2707,170 @@ def margin_summary(symbol: str, full: pd.DataFrame | None) -> dict | None:
         return fh.margin_signal(margin_history(symbol), full)
     except Exception:  # noqa: BLE001
         return None
+
+
+# ---------------------------------------------------------------------
+# 💹 月營收 YoY 動能與本益比／股價淨值比河流圖（按鈕載入；過去月份長快取）
+# ---------------------------------------------------------------------
+REV_MONTHS = 14   # 月營收取 14 個月：12 個月平均＋判斷「本月剛向上突破」需要前一個月
+RIVER_MONTHS = 24  # 河流圖回看 24 個月（2 年）
+RIVER_QS = (0.2, 0.4, 0.6, 0.8)
+
+
+@st.cache_data(ttl=7 * 86400, max_entries=60, show_spinner=False)
+def _load_mops_revenue(year: int, month: int, otc: bool, kind: int) -> dict | None:
+    time.sleep(0.3)  # 只在快取未命中時執行：放慢連續請求，避免觸發頻率限制
+    return fh.fetch_mops_revenue(year, month, otc, kind)
+
+
+@st.cache_data(ttl=30 * 86400, max_entries=1500, show_spinner=False)
+def _load_pe_past(code: str, year: int, month: int, otc: bool) -> list:
+    time.sleep(0.4)
+    return fh.fetch_pe_month(code, year, month, otc)
+
+
+@st.cache_data(ttl=3600, max_entries=50, show_spinner=False)
+def _load_pe_current(code: str, year: int, month: int, otc: bool) -> list:
+    return fh.fetch_pe_month(code, year, month, otc)
+
+
+def fetch_monthly_revenue_history(symbol: str) -> pd.DataFrame:
+    """近 REV_MONTHS 個已公布月份的營收（千元）與 YoY%，由舊到新；查無（ETF、KY 以外未上市櫃）回傳空表。
+    上市讀公開資訊觀測站 sii、上櫃讀 otc 彙總表；國內公司表查不到時改查國外（KY）公司表。"""
+    code, otc = symbol.split(".")[0].upper(), symbol.endswith(".TWO")
+    month = pd.Timestamp.now(tz=TZ).tz_localize(None).to_period("M") - 1
+    rows, kind, misses = [], None, 0
+    while len(rows) < REV_MONTHS and misses < 3:
+        y, m = month.year, month.month
+        tables = []
+        for k in ([kind] if kind is not None else [0, 1]):
+            try:
+                t = _load_mops_revenue(y, m, otc, k)
+            except Exception:  # noqa: BLE001
+                t = None
+            if t and code in t:
+                kind = k
+                tables.append(t[code])
+                break
+        if tables:
+            rows.append({"month": month.to_timestamp(), **tables[0]})
+            misses = 0
+        else:
+            misses += 1  # 本月尚未公布（每月 10 日前）或查無此代號
+            if not rows and misses >= 2:
+                return pd.DataFrame()
+        month -= 1
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).set_index("month").sort_index()
+    df["yoy3"] = df["yoy"].rolling(3).mean()
+    df["yoy12"] = df["yoy"].rolling(12).mean()
+    return df
+
+
+def compute_pe_pb_river(symbol: str, hist_df: pd.DataFrame) -> dict | None:
+    """近 2 年每日本益比（證交所 BWIBBU／櫃買 peQryStock）配合收盤價推算 TTM EPS＝收盤 ÷ 本益比，
+    河流帶＝每日 TTM EPS × 近 2 年本益比 20／40／60／80 分位數。最新 TTM EPS ≤ 0（本益比無值）時改用
+    股價淨值比：每股淨值＝收盤 ÷ 股價淨值比，河流帶＝每股淨值 × 股價淨值比分位數。"""
+    code, otc = symbol.split(".")[0], symbol.endswith(".TWO")
+    now = pd.Timestamp.now(tz=TZ).tz_localize(None)
+    recs = []
+    for i in range(RIVER_MONTHS, -1, -1):
+        p = now.to_period("M") - i
+        try:
+            loader = _load_pe_current if i == 0 else _load_pe_past
+            recs += loader(code, p.year, p.month, otc)
+        except Exception:  # noqa: BLE001
+            continue
+    if not recs or hist_df is None or hist_df.empty:
+        return None
+    v = pd.DataFrame(recs, columns=["day", "pe", "pb"]).drop_duplicates("day").set_index("day").sort_index()
+    v = v.join(hist_df["Close"].astype(float), how="inner")
+    if len(v) < 60:
+        return None
+    use_pe = pd.notna(v["pe"].iloc[-1])
+    col = "pe" if use_pe else "pb"
+    if v[col].notna().sum() < 60:
+        return None
+    base = (v["Close"] / v[col]).ffill()  # TTM EPS 或每股淨值
+    qs = v[col].quantile(list(RIVER_QS))
+    bands = pd.DataFrame({f"{int(q * 100)}%": base * qs[q] for q in RIVER_QS})
+    cur = v[col].dropna().iloc[-1]
+    return {"mode": "PE" if use_pe else "PB", "df": v, "bands": bands, "qs": qs, "current": float(cur),
+            "base": float(base.iloc[-1]), "rank": float((v[col].dropna() <= cur).mean() * 100),
+            "start": v.index[0], "end": v.index[-1]}
+
+
+def render_valuation_river(symbol: str, full: pd.DataFrame) -> None:
+    """技術線圖下方：📈 月營收 YoY 雙線動能＋💹 本益比（或股價淨值比）河流圖。按鈕載入，避免每次看個股都多打數十個請求。"""
+    st.subheader("💹 月營收動能與本益比河流圖")
+    if symbol.split(".")[0].startswith("00"):
+        st.caption("ETF 沒有月營收與本益比資料。")
+        return
+    key = f"val_loaded_{symbol}"
+    if not st.session_state.get(key):
+        st.caption(f"讀取公開資訊觀測站近 {REV_MONTHS} 個月營收與證交所／櫃買近 2 年每日本益比（首次約 15～30 秒，之後快取）。")
+        if not st.button("📥 載入月營收動能與 2 年本益比河流圖", key=f"val_btn_{symbol}"):
+            return
+        st.session_state[key] = True
+    with st.spinner("讀取月營收與近 2 年本益比…"):
+        rev = fetch_monthly_revenue_history(symbol)
+        river = compute_pe_pb_river(symbol, full)
+
+    # 📈 月營收 YoY 雙線
+    if rev.empty or rev["yoy"].notna().sum() < 3:
+        st.info("📈 月營收暫無資料（公開資訊觀測站查無此代號或暫時無法連線）。")
+    else:
+        last = rev.iloc[-1]
+        cross = (len(rev) >= 13 and pd.notna(last["yoy12"]) and pd.notna(rev["yoy12"].iloc[-2])
+                 and last["yoy3"] > last["yoy12"] and rev["yoy3"].iloc[-2] <= rev["yoy12"].iloc[-2])
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric(f"{last.name:%Y 年 %m 月}營收", f"{last['rev'] / 1e5:,.2f} 億元")
+        m2.metric("年增率 YoY", f"{last['yoy']:+.2f}%" if pd.notna(last["yoy"]) else "—")
+        m3.metric("近 3 個月 YoY 平均", f"{last['yoy3']:+.2f}%" if pd.notna(last["yoy3"]) else "—")
+        m4.metric("近 12 個月 YoY 平均", f"{last['yoy12']:+.2f}%" if pd.notna(last["yoy12"]) else "—",
+                  help="已公布月份不足 12 個月時顯示「—」")
+        if cross:
+            st.markdown(":red-badge[🚀 營收動能加速期] 近 3 個月 YoY 平均本月向上突破近 12 個月 YoY 平均")
+        elif pd.notna(last["yoy12"]) and last["yoy3"] > last["yoy12"]:
+            st.caption("近 3 個月 YoY 平均仍高於 12 個月平均（動能延續中，非本月新突破）。")
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=rev.index, y=rev["yoy"], name="單月 YoY",
+                             marker_color=[UP_COLOR if (y or 0) >= 0 else DOWN_COLOR for y in rev["yoy"]], opacity=0.45))
+        fig.add_trace(go.Scatter(x=rev.index, y=rev["yoy3"], name="3 個月平均", line=dict(color="#e65100", width=2.5)))
+        fig.add_trace(go.Scatter(x=rev.index, y=rev["yoy12"], name="12 個月平均", line=dict(color="#1565c0", width=2.5)))
+        fig.update_layout(title="📈 月營收年增率（YoY）雙線動能", height=340, hovermode="x unified",
+                          yaxis=dict(title="YoY（%）", ticksuffix="%"), margin=dict(l=10, r=10, t=50, b=10),
+                          legend=dict(orientation="h", y=-0.2))
+        st.plotly_chart(fig, width="stretch")
+
+    # 💹 本益比／股價淨值比河流圖
+    if not river:
+        st.info("💹 本益比資料暫無（證交所／櫃買查無近 2 年資料或暫時無法連線）。")
+        return
+    pe = river["mode"] == "PE"
+    unit, base_name = ("本益比", "TTM EPS") if pe else ("股價淨值比", "每股淨值")
+    if not pe:
+        st.warning("⚠️ 最新近 4 季 EPS（TTM）≤ 0，本益比無意義，已自動改用**股價淨值比（P/B）河流圖**。")
+    b = river["bands"]
+    fig = go.Figure()
+    colors = ["rgba(46,125,50,.18)", "rgba(139,195,74,.18)", "rgba(255,193,7,.18)", "rgba(229,57,53,.18)"]
+    for i, c in enumerate(b.columns):
+        fig.add_trace(go.Scatter(x=b.index, y=b[c], name=f"{unit} {river['qs'].iloc[i]:.1f} 倍（{c} 分位）",
+                                 line=dict(width=1, color="rgba(97,97,97,.5)"),
+                                 fill="tonexty" if i else None, fillcolor=colors[i]))
+    fig.add_trace(go.Scatter(x=river["df"].index, y=river["df"]["Close"], name="收盤價",
+                             line=dict(color="#212121", width=2.2)))
+    fig.update_layout(title=f"💹 {unit}河流圖（近 2 年，{base_name} × 歷史{unit} 20／40／60／80 分位）", height=420,
+                      hovermode="x unified", yaxis=dict(title="股價（元）"), margin=dict(l=10, r=10, t=50, b=10),
+                      legend=dict(orientation="h", y=-0.2))
+    r1, r2, r3 = st.columns(3)
+    r1.metric(f"目前{unit}", f"{river['current']:.2f} 倍")
+    r2.metric(f"位於近 2 年分位", f"{river['rank']:.0f}%", help="0% 最便宜、100% 最貴（以近 2 年每日數值排序）")
+    r3.metric(base_name, f"{river['base']:,.2f} 元", help=f"＝最新收盤 ÷ {unit}")
+    st.plotly_chart(fig, width="stretch")
+    st.caption(f"資料期間 {river['start']:%Y-%m-%d} 至 {river['end']:%Y-%m-%d}。{unit}取自證交所 BWIBBU／櫃買個股本益比日資料"
+               f"（本益比以近 4 季 EPS 計算），{base_name}＝每日收盤 ÷ {unit}。河流帶僅供評價位置參考，不構成投資建議。")
 
 
 def insti_summary(symbol: str) -> dict | None:
@@ -4194,6 +4372,7 @@ def page_stock() -> None:
             fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
             fig.update_yaxes(range=[0, 100], row=3, col=1)
             st.plotly_chart(fig, width="stretch")
+            render_valuation_river(symbol, full)
 
             # =====================================================================
             # 新聞波動雷達

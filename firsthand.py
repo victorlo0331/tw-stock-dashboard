@@ -365,3 +365,65 @@ def margin_text(m: dict) -> str:
     if m["margin_call"]:
         t += "｜⚠️ 散戶死槓套牢，斷頭多殺多風險高"
     return t + f"（{m['date']}）"
+
+
+# ---------------------------------------------------------------------
+# ⑥ 月營收歷史（公開資訊觀測站彙總表）與個股每日本益比／股價淨值比歷史
+# ---------------------------------------------------------------------
+MOPS_REVENUE = "https://mopsov.twse.com.tw/nas/t21/{mkt}/t21sc03_{roc}_{month}_{kind}.html"  # kind 0 國內、1 國外（KY）
+TWSE_PE_HIST = "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU?date={y}{m:02d}01&stockNo={code}&response=json"
+TPEX_PE_HIST = "https://www.tpex.org.tw/www/zh-tw/afterTrading/peQryStock?code={code}&date={y}%2F{m:02d}%2F01&response=json"
+_REV_ROW = re.compile(r"<tr[^>]*>\s*<td[^>]*>\s*([0-9A-Z]{4,6})\s*</td>\s*<td[^>]*>[^<]*</td>((?:\s*<td[^>]*>[^<]*</td>){5})", re.I)
+_TD = re.compile(r"<td[^>]*>([^<]*)</td>", re.I)
+
+
+def fetch_mops_revenue(year: int, month: int, otc: bool = False, kind: int = 0) -> dict[str, dict] | None:
+    """某年月（西元）全市場月營收彙總表。回傳 {代號: {"rev": 當月營收（千元）, "yoy": 去年同月增減%}}；
+    尚未公布或查無資料回傳 None；連線失敗拋錯。"""
+    url = MOPS_REVENUE.format(mkt="otc" if otc else "sii", roc=year - 1911, month=month, kind=kind)
+    try:
+        r = ms._request("GET", url, headers={"User-Agent": "Mozilla/5.0 (tw-stock-dashboard)"})
+    except Exception as e:  # noqa: BLE001
+        if "404" in str(e):
+            return None
+        raise
+    text = r.content.decode("cp950", errors="replace")
+    out = {}
+    for code, cells in _REV_ROW.findall(text):
+        v = [ms.to_float(x) for x in _TD.findall(cells)]  # 當月營收、上月營收、去年當月營收、上月比較%、去年同月%
+        if not v or v[0] is None:
+            continue
+        yoy = v[4] if len(v) > 4 and v[4] is not None else (
+            (v[0] / v[2] - 1) * 100 if len(v) > 2 and v[2] else None)
+        out[code.upper()] = {"rev": v[0], "yoy": yoy}
+    return out or None
+
+
+def fetch_pe_month(code: str, year: int, month: int, otc: bool = False) -> list[tuple[pd.Timestamp, float | None, float | None]]:
+    """單一個股某月每日（日期, 本益比, 股價淨值比）；本益比以近 4 季 EPS 計算，虧損時為空值。查無資料回傳空清單。"""
+    if otc:
+        data = ms._get_json(TPEX_PE_HIST.format(code=code, y=year, m=month))
+        t = (data.get("tables") or [{}])[0] if isinstance(data, dict) else {}
+        fields = t.get("fields") or ["日期", "本益比", "殖利率(%)", "股利年度", "股價淨值比", "財報年/季"]
+        rows = t.get("data") or []
+    else:
+        data = ms._get_json(TWSE_PE_HIST.format(code=code, y=year, m=month))
+        if not isinstance(data, dict) or data.get("stat") != "OK":
+            return []
+        fields, rows = data.get("fields") or [], data.get("data") or []
+    if "本益比" not in fields or "股價淨值比" not in fields:
+        return []
+    ipe, ipb = fields.index("本益比"), fields.index("股價淨值比")
+    out = []
+    for r in rows:
+        nums = re.findall(r"\d+", str(r[0]))
+        if len(nums) < 3:
+            continue
+        try:
+            day = pd.Timestamp(int(nums[0]) + 1911, int(nums[1]), int(nums[2]))
+        except ValueError:
+            continue
+        pe, pb = ms.to_float(r[ipe]), ms.to_float(r[ipb])
+        out.append((day, pe if pe and pe > 0 else None, pb if pb and pb > 0 else None))
+    return out
+
