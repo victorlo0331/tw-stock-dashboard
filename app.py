@@ -184,6 +184,10 @@ THEME_CSS = """<style>
 [class*="st-key-tw_card"]:not([class*="st-key-tw_card_news"]) [data-testid="stColumn"]+[data-testid="stColumn"]{
   border-left:1px solid var(--tw-line);padding-left:1.15rem}
 @media (max-width:640px){
+  [data-testid="stMain"] h1{font-size:1.7rem;line-height:1.25}
+  .st-key-tw_globalbar [data-testid="stHorizontalBlock"]{flex-wrap:wrap;gap:.5rem}
+  .st-key-tw_globalbar [data-testid="stColumn"]{flex:1 1 calc(50% - .25rem)!important;min-width:calc(50% - .25rem)!important;
+    width:calc(50% - .25rem)!important}
   [class*="st-key-tw_card"]{padding:1.05rem 1.05rem .95rem}
   [class*="st-key-tw_card"] [data-testid="stColumn"]+[data-testid="stColumn"]{border-left:0;padding-left:0;
     border-top:1px solid var(--tw-line);padding-top:.65rem}}
@@ -201,7 +205,7 @@ THEME_CSS = """<style>
 .tw-mini{border-radius:var(--tw-radius-sm);padding:.55rem .75rem;line-height:1.4}
 .tw-mini .n{font-size:.75rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:650}.tw-mini .w{font-size:.74rem}
 .tw-row{font-size:.93rem;line-height:1.7;margin:.15rem 0}
-.tw-tag{display:inline-block;font-size:.78rem;opacity:.72;min-width:7.5em}
+.tw-tag{display:inline-block;font-size:.78rem;opacity:.72;min-width:7.5em;margin-right:.6rem}
 .tw-sub{font-size:.8rem;opacity:.6}
 /* 多空燈號徽章：hover 時以自身顏色描一圈淡光 */
 span.stMarkdownBadge{transition:box-shadow 150ms var(--tw-ease),filter 150ms var(--tw-ease)}
@@ -1221,7 +1225,8 @@ def render_global_bar(inds: list[dict]) -> None:
     if not inds:
         st.caption("🌐 全球連動指標暫時無法取得（Yahoo Finance），稍後重新整理即可。")
         return
-    cols = st.columns(len(inds))
+    with st.container(key="tw_globalbar"):  # 手機版以 CSS 改成兩欄，避免 6 張小卡各占一整列
+        cols = st.columns(len(inds))
     score = 0
     for col, i in zip(cols, inds):
         wind, sign = global_wind(i)
@@ -2286,7 +2291,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   籌碼雷達表格中外資／投信買賣超與漲跌% 以紅（正）綠（負）字標示，空值顯示「—」。
   個股工作區頂部報價卡以大字顯示最新收盤價（紅漲綠跌），旁邊膠囊標示漲跌金額與漲跌幅。
   使用滑鼠時，卡片、國際風向球小卡與多空燈號徽章在游標移入時會以約 0.15～0.18 秒淡淡加深邊框與陰影（報價卡邊框帶紅漲綠跌色調），
-  卡片不會位移；按鈕按下時輕微內縮。手機觸控不觸發 hover 效果；系統開啟「減少動態效果」時取消按鈕縮放，只保留顏色變化。
+  卡片不會位移；按鈕按下時輕微內縮。手機版（寬度 640px 以下）國際風向球小卡改成每列 2 張、頁面標題字級縮小。手機觸控不觸發 hover 效果；系統開啟「減少動態效果」時取消按鈕縮放，只保留顏色變化。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
@@ -3346,8 +3351,8 @@ def home_live_block(positions: dict[str, dict], watch: list[str]) -> None:
         card_title("💼 帳面資產總覽")
         k3, k1, k2, k4 = st.columns([1.35, 1, 1, 1])  # 淨損益放最前、字級最大（台股慣例：賺紅賠綠）
         k3.markdown(big_number("預估淨損益", f"{net:+,.0f} 元", pnl_color(net),
-                               (f"<span style='color:{pnl_color(net)};font-weight:600'>{net / cost * 100:+.2f}%</span>"
-                                if cost else "") + "　已預扣賣出手續費與證交稅（券商："
+                               (f"<span style='color:{pnl_color(net)};font-weight:600'>{net / cost * 100:+.2f}%</span>　"
+                                if cost else "") + "已預扣賣出手續費與證交稅（券商："
                                + html.escape(str(fee_rule()["label"])) + "）", large=True), unsafe_allow_html=True)
         k1.markdown(big_number("總投入成本", f"{cost:,.0f} 元", NEUTRAL), unsafe_allow_html=True)
         k2.markdown(big_number("目前總市值", f"{mv:,.0f} 元", NEUTRAL, "證交所 MIS 即時價；查無時用最新收盤"),
