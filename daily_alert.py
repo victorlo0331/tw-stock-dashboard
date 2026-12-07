@@ -117,6 +117,25 @@ def latest_t86() -> tuple[str | None, dict]:
     return None, {}
 
 
+def margin_tables(n: int = 4) -> dict[bool, list[tuple[str, dict]]]:
+    """上市（False）／上櫃（True）由新到舊最近 n 個交易日的融資融券全市場表；讀取失敗的日子略過。"""
+    out: dict[bool, list[tuple[str, dict]]] = {False: [], True: []}
+    for otc in (False, True):
+        for day in fh.recent_weekdays(n + 7):
+            try:
+                table = fh.fetch_margin_trading(day, otc)
+            except Exception as e:  # noqa: BLE001
+                print(f"融資融券 {'上櫃' if otc else '上市'} {day} 讀取失敗：{e}")
+                time.sleep(2)
+                continue
+            if table:
+                out[otc].append((day, table))
+            if len(out[otc]) >= n:
+                break
+            time.sleep(1)  # 避免過快觸發頻率限制
+    return out
+
+
 def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[list[dict], bool]:
     """回傳 (每檔事實資料, 今天是否為交易日)。"""
     try:
@@ -134,6 +153,7 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
     except Exception as e:  # noqa: BLE001
         print(f"櫃買三大法人讀取失敗：{e}")
         tpex_day, tpex = None, {}
+    margins = margin_tables()
 
     today = pd.Timestamp.now(tz=TZ).date().isoformat()
     traded_today = any(q.get("date") == today for q in quotes.values())
@@ -147,6 +167,8 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
         else:
             insti = fh.summarize_insti([(t86_day, t86)], code) if t86_day else None
         vol = fh.volume_signal(df, rt) if not df.empty else None
+        hist = [(d, t[code]) for d, t in margins[sym.endswith(".TWO")] if code in t]  # 非信用交易標的 → 空
+        margin = fh.margin_signal(hist, df) if hist else None
         if not df.empty and df.index[-1].date().isoformat() == today:  # MIS 連不上時改用 Yahoo 判斷是否開盤
             traded_today = True
         holding = None
@@ -155,6 +177,7 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
         facts.append({
             "symbol": sym, "name": (rt or {}).get("name") or code, "rt": rt, "tech": tech, "insti": insti,
             "vol": vol, "material": material.get(code, []), "insider": insider.get(code, []), "holding": holding,
+            "margin": margin,
         })
     return facts, traded_today
 
@@ -173,6 +196,8 @@ def fact_text(f: dict) -> str:
         lines.append(f"- 💼 我的真實持倉：{h['shares']:,} 股、買入均價 {h['cost']:,.2f}、成本 {h['total_cost']:,} 元、"
                      f"市值 {h['market_value']:,.0f} 元，帳面預估淨損益 {h['net']:+,.0f} 元（{h['net_pct']:+.2f}%，已預扣賣出手續費與證交稅）")
     block = fh.firsthand_lines(f["name"], f["symbol"], f["material"], f["insti"], f["insider"], f["vol"])
+    if f.get("margin"):
+        block += "\n- 💳 融資融券：" + fh.margin_text(f["margin"])
     return "\n".join(lines) + "\n" + block
 
 
@@ -257,6 +282,12 @@ def data_table(facts: list[dict]) -> str:
             flags.append("⚠️ 內部人申報轉讓")
         if f["material"]:
             flags.append(f"🏛️ 重訊 {len(f['material'])} 則")
+        mg = f.get("margin") or {}
+        if mg.get("squeeze"):
+            flags.append("🔥 主力潛在軋空")
+        if mg.get("margin_call"):
+            flags.append("⚠️ 融資斷頭風險")
+        ratio = _num(mg.get("ratio"), "{:.1f}%")
         td = "padding:4px 6px;border-bottom:1px solid #eee;text-align:right"
         rows.append(
             f"<tr><td style='{td};text-align:left'>{html.escape(f['name'])}<br><small>{f['symbol']}</small></td>"
@@ -265,12 +296,13 @@ def data_table(facts: list[dict]) -> str:
             f"<td style='{td}'>{_num(v.get('lots'), '{:,}')}<br><small>量比 {_num(v.get('ratio'), '{:.2f}')}</small></td>"
             f"<td style='{td};color:{_color(i.get('foreign_1d'))}'>{_num(i.get('foreign_1d'))}</td>"
             f"<td style='{td};color:{_color(i.get('trust_1d'))}'>{_num(i.get('trust_1d'))}</td>"
+            f"<td style='{td}'>{_num(mg.get('margin'), '{:,}')}<br><small>券資比 {ratio}</small></td>"
             f"<td style='{td}'>{_num(t.get('support'), '{:,.2f}')}<br><small>停損 {_num(t.get('stop'), '{:,.2f}')}</small></td>"
             f"<td style='{td}'>{hold_cell(f.get('holding'))}</td>"
             f"<td style='{td};text-align:left'>{'、'.join(flags) or '—'}</td></tr>")
     th = "padding:4px 6px;background:#f5f5f5;font-weight:600;text-align:right"
     head = "".join(f"<th style='{th}'>{h}</th>" for h in
-                   ("股票", "收盤", "漲跌", "成交張數", "外資(張)", "投信(張)", "支撐", "持倉淨損益", "異動"))
+                   ("股票", "收盤", "漲跌", "成交張數", "外資(張)", "投信(張)", "融資餘額(張)", "支撐", "持倉淨損益", "異動"))
     details = []
     for f in facts:
         for m in f["material"][:3]:
@@ -299,7 +331,7 @@ def build_email(facts: list[dict], ai_html: str | None, date_text: str, source: 
 {ai}
 <hr style="border:none;border-top:1px solid #e0e0e0;margin:20px 0">
 {data_table(facts)}
-<p style="color:#9e9e9e;font-size:12px">資料來源：證交所 MIS 即時報價、證交所 T86／櫃買三大法人、上市櫃當日重大訊息、內部人持股轉讓事前申報、Yahoo Finance 日 K。
+<p style="color:#9e9e9e;font-size:12px">資料來源：證交所 MIS 即時報價、證交所 T86／櫃買三大法人、上市櫃當日重大訊息、證交所／櫃買融資融券餘額、內部人持股轉讓事前申報、Yahoo Finance 日 K。
 持倉損益以牌告手續費 0.1425%（整股低消 20 元）與證交稅預扣，未計退傭，可能與網站所選券商略有差異。
 本戰報由 GitHub Actions 自動產生，內容僅供研究參考，不構成任何投資建議。</p>
 </div>"""

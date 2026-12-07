@@ -37,3 +37,9 @@
 - **每週一台灣時間 09:00**，GitHub Actions（`.github/workflows/weekly_review.yml`，UTC `0 1 * * 1`）執行 `weekly_review.py`，
   以 Gemini 依序扮演五個角色產生《每週網站主動研發設計與資安驗收報告》寄到 `GMAIL_USER`（可 `workflow_dispatch` 手動執行）；
   只送程式大綱與手冊、不修改任何檔案。舊的每月體檢（`monthly_review.py`／`.yml`）已移除，避免重複排程。
+
+## 6. 開發把關工具
+- 提交前 Hook 版本控管於 `.githooks/pre-commit`（離線 `py_compile` 語法檢查＋暫存區金鑰外洩掃描，失敗即中斷 commit）；
+  新電腦需執行一次 `git config core.hooksPath .githooks` 啟用。**不得用 `--no-verify` 略過**，除非使用者明確要求。
+- `/secret-leak-detector`：commit 前人工判讀版金鑰掃描；`/sync-manual-auditor`：修改功能後比對 `USER_MANUAL`／`MANUAL_TIPS` 是否同步。
+- `.github/workflows/api_health.yml`（`api_health.py`）：每週日 UTC 12:00 Ping 證交所／櫃買／yfinance／Supabase／Gemini，日誌不得印出任何金鑰或 Header。

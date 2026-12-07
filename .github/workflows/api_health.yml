@@ -1,0 +1,39 @@
+# 🩺 外部 API 存活健檢：證交所／櫃買 OpenAPI、yfinance、Supabase、Gemini
+# 每週日 UTC 12:00（台灣時間 20:00）執行；任何服務失敗 → workflow 紅燈，GitHub 會寄失敗通知到帳號信箱。
+# 只做輕量 Ping，日誌不印 Header 或金鑰。Secrets（選用，未設定則略過該項）：SUPABASE_URL、SUPABASE_KEY、GEMINI_API_KEY
+name: API Health Check
+
+on:
+  schedule:
+    - cron: "0 12 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: api-health
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests yfinance
+
+      - name: Ping external APIs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python api_health.py

@@ -18,6 +18,9 @@ TPEX_MATERIAL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"     # �
 TWSE_INSIDER = "https://openapi.twse.com.tw/v1/opendata/t187ap12_L"         # 上市內部人持股轉讓事前申報
 TPEX_INSIDER = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap12_O"      # 上櫃內部人持股轉讓事前申報
 TWSE_T86 = "https://www.twse.com.tw/rwd/zh/fund/T86?date={day}&selectType=ALLBUT0999&response=json"
+TWSE_MARGIN = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date={day}&selectType=ALL&response=json"  # 上市融資融券（可查歷史日）
+TPEX_MARGIN = "https://www.tpex.org.tw/www/zh-tw/margin/balance?date={y}%2F{m}%2F{d}&response=json"           # 上櫃融資融券（可查歷史日）
+SQUEEZE_RATIO = 30.0  # 券資比（%）超過此值才判斷軋空
 TPEX_INSTI = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"  # 上櫃三大法人（最新一日）
 
 MIS_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={ex_ch}&json=1&delay=0"  # 證交所 MIS 即時報價
@@ -290,3 +293,75 @@ def firsthand_lines(name: str, symbol: str, material: list[dict], insti: dict | 
     else:
         lines.append("- 內部人持股轉讓事前申報：今日無")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------
+# ⑤ 融資融券（信用交易）：券資比、主力軋空與斷頭賣壓（單位：張）
+# ---------------------------------------------------------------------
+def fetch_margin_trading(day: str, otc: bool = False) -> dict[str, dict] | None:
+    """證交所 MI_MARGN（上市）或櫃買融資融券餘額（上櫃）的單日全市場表（day=YYYYMMDD）。
+    回傳 {代號: {"margin": 融資餘額張, "short": 融券餘額張}}；非交易日或尚未公布回傳 None；連線失敗拋錯。"""
+    if otc:
+        data = ms._get_json(TPEX_MARGIN.format(y=day[:4], m=day[4:6], d=day[6:]))
+        tables = data.get("tables") or [] if isinstance(data, dict) else []
+        t = tables[0] if tables else {}
+        rows, fields = t.get("data") or [], t.get("fields") or []
+        if not rows or "資餘額" not in fields or "券餘額" not in fields:
+            return None
+        im, is_ = fields.index("資餘額"), fields.index("券餘額")
+    else:
+        data = ms._get_json(TWSE_MARGIN.format(day=day))
+        if not isinstance(data, dict) or data.get("stat") != "OK":
+            return None
+        t = next((t for t in data.get("tables") or [] if "彙總" in str(t.get("title"))), {})
+        rows = t.get("data") or []
+        if not rows:
+            return None
+        im, is_ = 6, 12  # 欄位：代號、名稱、融資（買進、賣出、現金償還、前日餘額、今日餘額、限額）、融券（…、今日餘額＝第 12 欄）
+    out = {}
+    for r in rows:
+        if len(r) > max(im, is_):
+            out[str(r[0]).strip()] = {"margin": _num(r[im]), "short": _num(r[is_])}
+    return out
+
+
+def margin_signal(hist: list[tuple[str, dict]], df: pd.DataFrame) -> dict | None:
+    """hist：由新到舊的 [(YYYYMMDD, {"margin","short"})]，至少 4 天才判斷 3 日連續變化；df：日 K（需 Close）。
+    - 券資比（%）＝ 融券餘額 ÷ 融資餘額 × 100
+    - 🔥 主力潛在軋空：券資比 > 30% 且收盤站上 MA20，且近 3 日每天都「資減券增」或「資券同增」
+    - ⚠️ 斷頭多殺多：收盤跌破 MA20、近 3 日跌幅 > 5%，且融資餘額連續 3 日逆勢增加
+    價格以融資券資料最新日（含）以前的收盤計算。"""
+    if not hist:
+        return None
+    day, last = hist[0]
+    ratio = last["short"] / last["margin"] * 100 if last["margin"] else None
+    out = {"date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "margin": last["margin"], "short": last["short"], "ratio": ratio,
+           "days": len(hist), "d_margin": None, "d_short": None, "squeeze": False, "margin_call": False}
+    if len(hist) >= 4:
+        seq = [h for _, h in hist[:4]][::-1]  # 由舊到新
+        dm = [b["margin"] - a["margin"] for a, b in zip(seq, seq[1:])]
+        ds = [b["short"] - a["short"] for a, b in zip(seq, seq[1:])]
+        out["d_margin"], out["d_short"] = sum(dm), sum(ds)
+        c = df["Close"].astype(float).loc[:pd.Timestamp(day)] if df is not None and not df.empty else pd.Series(dtype=float)
+        if len(c) >= 20:
+            close, ma20 = float(c.iloc[-1]), float(c.iloc[-20:].mean())
+            drop3 = (close / float(c.iloc[-4]) - 1) * 100
+            out["squeeze"] = bool(ratio is not None and ratio > SQUEEZE_RATIO and close > ma20
+                                  and all(s > 0 and m != 0 for m, s in zip(dm, ds)))  # 資減券增或資券同增
+            out["margin_call"] = bool(close < ma20 and drop3 < -5 and all(m > 0 for m in dm))
+            out["drop3"] = drop3
+    return out
+
+
+def margin_text(m: dict) -> str:
+    """一行文字（給 AI 與信件）。"""
+    t = f"融資餘額 {m['margin']:,} 張、融券餘額 {m['short']:,} 張"
+    if m["ratio"] is not None:
+        t += f"、券資比 {m['ratio']:.1f}%"
+    if m["d_margin"] is not None:
+        t += f"（近 3 日融資 {m['d_margin']:+,} 張、融券 {m['d_short']:+,} 張）"
+    if m["squeeze"]:
+        t += "｜🔥 主力潛在軋空行情"
+    if m["margin_call"]:
+        t += "｜⚠️ 散戶死槓套牢，斷頭多殺多風險高"
+    return t + f"（{m['date']}）"

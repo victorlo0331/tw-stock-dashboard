@@ -1,0 +1,35 @@
+#!/bin/sh
+# 🛡️ 提交前自動把關（版本控管於 .githooks/，啟用一次：git config core.hooksPath .githooks）
+#  ① syntax-guard：離線 py_compile 所有追蹤中的 .py，語法錯誤 → 中斷 commit 並顯示檔案與行號
+#  ② secret-leak-detector：掃描暫存區「新增的行」是否含硬編碼金鑰 → 中斷 commit
+# 不連網、不安裝任何套件、不讀取環境變數或 secrets 檔。緊急略過（不建議）：git commit --no-verify
+
+PY=""
+for c in python3 python py; do
+  if "$c" -c "import sys" >/dev/null 2>&1; then PY="$c"; break; fi
+done
+fail=0
+
+# ① 語法檢查
+if [ -z "$PY" ]; then
+  echo "⚠️ syntax-guard：找不到 Python，略過語法檢查。"
+else
+  for f in $(git ls-files '*.py'); do
+    [ -f "$f" ] || continue
+    out=$("$PY" -m py_compile "$f" 2>&1) || { echo "❌ 語法錯誤：$f"; echo "$out" | tail -n 6; fail=1; }
+  done
+fi
+
+# ② 金鑰外洩掃描（只看暫存區新增的行）
+PATTERNS='AIza[0-9A-Za-z_-]{35}|eyJh[0-9A-Za-z_-]{15,}\.[0-9A-Za-z_-]{15,}\.[0-9A-Za-z_-]{10,}|sb_secret_[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{24,}|st\.secrets\[[^]]+\][[:space:]]*=[[:space:]]*["'"'"'][^"'"'"'.]{8,}["'"'"']|(API_KEY|APP_PASSWORD|SECRET|TOKEN|SUPABASE_KEY|PASSWORD)[A-Z_]*[[:space:]]*[:=][[:space:]]*["'"'"'][0-9A-Za-z_./+=-]{16,}["'"'"']|["'"'"'][a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}["'"'"']'
+hits=$(git diff --cached -U0 --no-color --diff-filter=ACM | grep -E '^\+[^+]' | grep -nE "$PATTERNS")
+if [ -n "$hits" ]; then
+  echo "❌ secret-leak-detector：暫存區疑似含有硬編碼金鑰／密碼，已阻擋 commit："
+  git diff --cached -U0 --no-color --diff-filter=ACM | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "$0}' \
+    | grep -E "$PATTERNS" | sed -E 's/(AIza|eyJh|sb_secret_|sk-)[0-9A-Za-z_.-]{6,}/\1＊＊＊（已遮蔽）/g' | head -n 20
+  echo "   請改從 Streamlit Secrets／環境變數讀取，並到服務後台撤銷（rotate）已外洩的金鑰。"
+  fail=1
+fi
+
+[ "$fail" -eq 0 ] || exit 1
+echo "✅ pre-commit：語法檢查與金鑰掃描通過"

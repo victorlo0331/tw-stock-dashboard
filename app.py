@@ -2343,11 +2343,17 @@ USER_MANUAL: list[tuple[str, str]] = [
 | 💰 **三大法人買賣超** | 證交所 T86 日報（上市）／櫃買三大法人 OpenAPI（上櫃） | 盤後約 16:00 公布 | 外資、投信**最新一日**與**近 5 個交易日累計**張數；紅色＝買超、綠色＝賣超（上櫃僅最新一日） |
 | 🔥 **盤中爆量異動** | 證交所 MIS 即時報價（`mis.twse.com.tw`）：成交價 `z`、當日累積成交張數 `v`、昨收 `y` | 15 秒快取 | 量比＝今日累積成交張數 ÷ 前 5 個交易日均量（Yahoo 日 K）；**量比 > 1.8 且現價高於昨收** → 「🔥 主力異常爆量進場（領先新聞訊號）」 |
 | ⚠️ **內部人申報賣股預警** | 證交所 `t187ap12_L`／櫃買 `mopsfin_t187ap12_O` 內部人持股轉讓事前申報 | 每 30 分鐘 | 持股或自選股的董監、大股東申報轉讓時亮紅色警示，顯示申報人、轉讓張數、方式與有效期間 |
+| 💳 **融資融券（資券籌碼）** | 證交所 `MI_MARGN` 融資融券彙總（上市）／櫃買融資融券餘額（上櫃），取最近 4 個交易日 | 盤後約 21:00 公布；當日 30 分鐘重查、過去日期快取 1 天 | 顯示最新一日融資餘額、融券餘額、**券資比**與近 3 日融資／融券增減（張）；判讀規則見下方。不能融資融券的標的（例如全額交割股、部分 ETF）或查無資料時整段自動隱藏 |
 
 **判讀重點**
 - 📈 **法人連續買超＋爆量上漲，但新聞還沒報導** → 可能是領先訊號，留意是否有後續重訊。
 - 📉 **新聞寫利多，但法人大賣** → 小心「利多出貨」。
 - ⚠️ **內部人申報轉讓** → 未來一段期間可能有籌碼賣壓（贈與、信託等方式不一定在市場賣出，請看轉讓方式）。
+- 💳 **券資比（%）＝ 融券餘額 ÷ 融資餘額 × 100**（張數比）。價格以融資券資料最新日（含）以前的收盤計算，MA20＝近 20 日收盤平均：
+  - 🔥 **主力潛在軋空行情**（紅色）：券資比 **> 30%**、收盤**站上 MA20**，且近 3 個交易日**每天**都是「資減券增」或「資券同增」（融券增加、融資有變動）。
+  - ⚠️ **散戶死槓套牢，斷頭多殺多風險高**（綠色）：收盤**跌破 MA20**、近 3 日跌幅 **> 5%**，且融資餘額**連續 3 日逆勢增加**。
+  - 融券餘額為 0 時常見於停券期間（股東會、除權息前強制回補），此時券資比顯示 0%。
+  - 首頁雷達的「異動訊號」欄也會列出 🔥 主力潛在軋空／⚠️ 融資斷頭風險；AI 分析與每日戰報同步納入融資融券資料。
 - 盤中量比只算到目前為止的累積成交量，開盤初期量比偏低屬正常。
 - 即時報價快取 15 秒；開啟頂部「🟢 開啟盤中 30 秒自動更新」後雷達每 30 秒自動刷新，
   未開啟時按個股雷達的 **🔄 更新即時報價** 或任何操作即重新讀取。
@@ -2375,11 +2381,12 @@ USER_MANUAL: list[tuple[str, str]] = [
   「資料表沒有任何資料（anon key 可能被 RLS 擋住，請改用 service_role key；或網站尚未登入同步）」，並註明改用哪一份清單發送。
 
 **戰報內容**
-- 每檔收盤價與漲跌、成交張數與量比（證交所 MIS）、三大法人最新買賣超（T86／櫃買）、當日官方重訊、內部人申報轉讓。
+- 每檔收盤價與漲跌、成交張數與量比（證交所 MIS）、三大法人最新買賣超（T86／櫃買）、當日官方重訊、內部人申報轉讓，
+  以及最近 4 個交易日的融資融券（融資餘額、券資比、🔥 主力潛在軋空／⚠️ 融資斷頭風險訊號，規則同第 7️⃣ 節）。
 - Gemini AI 濃縮成「📌 今日 3 大重點」「🚨 第一手情報警示」與每檔明日買點／停損／止盈（只能引用提供的數字）。
 - 有持股時：信件開頭顯示**持股帳面預估淨損益總計**，AI 對每檔持股給出「**明日持倉建議：續抱／分批止盈／停損出場**」，
   並依買入均價、淨損益%、停損參考價與壓力價說明理由（損益以牌告手續費 0.1425% 與證交稅預扣，未計退傭，可能與網站所選券商略有差異）。
-- 信件下方附**程式直接產生、未經 AI 的數據總表**（含持倉淨損益欄），方便核對。未設定 Gemini Key 時只寄數據總表。
+- 信件下方附**程式直接產生、未經 AI 的數據總表**（含融資餘額／券資比欄與持倉淨損益欄），方便核對。未設定 Gemini Key 時只寄數據總表。
 - 非交易日（國定假日）會自動略過不寄。
 
 **設定步驟（只需一次）**
@@ -2425,6 +2432,14 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
   是否引入未驗證的第三方套件或外部連線、是否遵守最小權限原則。另評估 API 免費額度與載入速度風險。
 - **重要等級**：P0 緊急安全／P1 高價值實用／P2 體驗微調／REJECT 駁回，並排出施工優先順序；通過審核的項目附上可直接複製貼給 Claude Code 的完整施工指令。
 - 🔒 **鐵律：所有新功能架構與推薦的新 Skill、外部工具或套件，都必須先經首席風控審核官資安審查通過（非 REJECT）才能實裝。**
+
+**🧰 開發把關工具（已通過首席風控審核後實裝）**
+| 工具 | 類型 | 做什麼 |
+|---|---|---|
+| 🛡️ 提交前自動把關（`.githooks/pre-commit`） | Git Hook | 每次 `git commit` 自動執行：① **離線語法檢查**（對所有追蹤中的 `.py` 執行 `py_compile`，失敗即中斷並顯示檔案與行號）；② **金鑰外洩掃描**（暫存區新增的行含 Google `AIza…` 金鑰、Supabase JWT／`sb_secret_` 金鑰、`sk-` 金鑰、Gmail 應用程式密碼、`st.secrets[...] = "..."` 或 `*_API_KEY`／`*_PASSWORD`／`*_SECRET`／`*_TOKEN` 直接給值時阻擋，顯示時自動遮蔽）。不連網、不裝套件；新電腦複製專案後需執行一次 `git config core.hooksPath .githooks` 啟用 |
+| `/secret-leak-detector` | Claude Code 指令 | 人工判讀版金鑰掃描：檢查暫存區（無暫存時看未暫存變更）與是否誤加入 `.streamlit/secrets.toml`、`.env`、憑證檔，逐筆列出遮蔽後內容與修正方式；金鑰若曾 push 需到服務後台撤銷重發 |
+| `/sync-manual-auditor` | Claude Code 指令 | 掃描 `git diff` 修改到的函式、門檻、公式、排程與指令，比對 `USER_MANUAL`／`MANUAL_TIPS`，列出遺漏／過時／幽靈功能並附建議修訂文字 |
+| 🩺 API 存活健檢（`.github/workflows/api_health.yml` 執行 `api_health.py`） | GitHub Action | **每週日台灣時間 20:00**（也可手動 Run workflow）輕量 Ping 證交所 OpenAPI、證交所 T86、櫃買 OpenAPI、yfinance、Supabase（Auth 健康檢查端點）與 Gemini（模型清單，不耗生成額度）；任一失敗 workflow 亮紅燈，GitHub 會寄失敗通知；日誌只印狀態碼與耗時，不印金鑰；未設定 Supabase／Gemini Secrets 時略過 |
 
 **📬 每週一自動驗收信**
 - GitHub Actions（`.github/workflows/weekly_review.yml` 執行 `weekly_review.py`）於**每週一台灣時間 09:00** 自動執行，
@@ -2637,6 +2652,46 @@ def load_t86_recent(n: int = INSTI_DAYS) -> list[tuple[str, dict]]:
     return out
 
 
+@st.cache_data(ttl=86400, max_entries=16, show_spinner=False)
+def _load_margin_past(day: str, otc: bool) -> dict | None:
+    return fh.fetch_margin_trading(day, otc)  # 連線失敗會拋錯、不快取
+
+
+@st.cache_data(ttl=1800, max_entries=4, show_spinner=False)
+def _load_margin_today(day: str, otc: bool) -> dict | None:
+    return fh.fetch_margin_trading(day, otc)  # 當日約 21:00 後公布，30 分鐘重查
+
+
+MARGIN_DAYS = 4  # 取最近 4 個交易日的融資融券餘額 → 3 日連續變化
+
+
+def margin_history(symbol: str, n: int = MARGIN_DAYS) -> list[tuple[str, dict]]:
+    """由新到舊最近 n 個交易日的融資融券餘額；非信用交易標的（表中沒有此代號）回傳空清單。"""
+    code, otc = symbol.split(".")[0], symbol.endswith(".TWO")
+    today = pd.Timestamp.now(tz=TZ).strftime("%Y%m%d")
+    out = []
+    for day in fh.recent_weekdays(n + 7):
+        try:
+            table = (_load_margin_today if day == today else _load_margin_past)(day, otc)
+        except Exception:  # noqa: BLE001
+            continue
+        if not table:
+            continue
+        if code not in table:
+            return []
+        out.append((day, table[code]))
+        if len(out) >= n:
+            break
+    return out
+
+
+def margin_summary(symbol: str, full: pd.DataFrame | None) -> dict | None:
+    try:
+        return fh.margin_signal(margin_history(symbol), full)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def insti_summary(symbol: str) -> dict | None:
     code = symbol.split(".")[0]
     if symbol.endswith(".TWO"):  # 上櫃：OpenAPI 只有最新一日
@@ -2698,16 +2753,18 @@ def firsthand_data(symbol: str, rt_map: dict[str, dict] | None = None) -> dict:
         full = _load_full_history(symbol)
         vol = fh.volume_signal(full, rt_map.get(symbol)) if not full.empty else None
     except Exception:  # noqa: BLE001
-        vol = None
+        full, vol = None, None
     mat = material.get(code, [])
     filings = [] if mat else recent_filings(symbol, load_name(symbol))  # 當日無官方重訊 → 近 7 天公告新聞補齊
     return {"material": mat, "filings": filings, "insider": insider.get(code, []),
-            "insti": insti_summary(symbol), "vol": vol, "errors": m_err + i_err}
+            "insti": insti_summary(symbol), "vol": vol, "margin": margin_summary(symbol, full), "errors": m_err + i_err}
 
 
 def firsthand_block(symbol: str, name: str, fd: dict | None = None) -> str:
     fd = fd or firsthand_data(symbol)
-    return fh.firsthand_lines(name, symbol, fd["material"], fd["insti"], fd["insider"], fd["vol"], fd["filings"])
+    block = fh.firsthand_lines(name, symbol, fd["material"], fd["insti"], fd["insider"], fd["vol"], fd["filings"])
+    margin = f"\n- 💳 融資融券：{fh.margin_text(fd['margin'])}" if fd.get("margin") else ""
+    return block + margin
 
 
 def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
@@ -2725,6 +2782,8 @@ def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
         parts.append(f"近期重要公告新聞{fh.FILING_LABEL}：" + "；".join(m["title"][:60] for m in fd["filings"][:2]))
     if fd["insider"]:
         parts.append("⚠️ 內部人申報賣股：" + "；".join(fh.insider_text(i) for i in fd["insider"][:2]))
+    if fd.get("margin"):
+        parts.append("融資融券：" + fh.margin_text(fd["margin"]))
     return f"- {load_name(symbol)}（{symbol}）：" + ("｜".join(parts) or "查無第一手資料")
 
 
@@ -2756,6 +2815,16 @@ def render_firsthand_radar(fd: dict) -> None:
             c4.metric("成交價", "—")
         if vol and vol["hot"]:
             st.markdown(":red-badge[🔥 主力異常爆量進場（領先新聞訊號）]")
+        if mg := fd.get("margin"):  # 非信用交易標的或查無資料時整段隱藏
+            ratio = f"{fmt_num(mg['ratio'])}%" if mg["ratio"] is not None else "—"
+            chg = (f"（近 3 日 融資 {mg['d_margin']:+,} 張、融券 {mg['d_short']:+,} 張）"
+                   if mg["d_margin"] is not None else "")
+            st.markdown(f"💳 **融資融券（{mg['date']}）**：融資餘額 {mg['margin']:,} 張、融券餘額 {mg['short']:,} 張、"
+                        f"**券資比 {ratio}**{chg}")
+            if mg["squeeze"]:
+                st.markdown(":red-badge[🔥 主力潛在軋空行情] 券資比 > 30%、站上 MA20，且連續 3 日資減券增或資券同增")
+            if mg["margin_call"]:
+                st.markdown(":green-badge[⚠️ 散戶死槓套牢，斷頭多殺多風險高] 跌破 MA20、3 日跌幅 > 5%，融資卻連續 3 日逆勢增加")
         if fd["material"]:
             for m in fd["material"][:5]:
                 st.markdown(f":blue-badge[🏛️ 官方源頭公告] {md_escape(m['title'])} "
@@ -2773,7 +2842,8 @@ def render_firsthand_radar(fd: dict) -> None:
             st.caption("⚠️ 證交所 MIS 即時報價暫時無法讀取，量比改用 Yahoo 成交量（約延遲 15–20 分鐘）。")
         st.button("🔄 更新即時報價", key="refresh_mis", help="即時報價快取 15 秒；按下即重新讀取證交所 MIS。")
         st.caption("資料來源：公開資訊觀測站／證交所／櫃買中心當日重訊（5 分鐘更新）、證交所 T86 與櫃買三大法人日報"
-                   "（盤後公布，上櫃僅最新一日）、內部人持股轉讓事前申報、證交所 MIS 即時成交價與累積張數（15 秒快取）。"
+                   "（盤後公布，上櫃僅最新一日）、證交所／櫃買融資融券餘額（約 21:00 公布）、內部人持股轉讓事前申報、"
+                   "證交所 MIS 即時成交價與累積張數（15 秒快取）。"
                    "買賣超紅色為買超、綠色為賣超。"
                    + (f" ⚠️ {'、'.join(fd['errors'])}暫時無法讀取。" if fd["errors"] else ""))
 
@@ -2798,6 +2868,10 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 signal.append("🔥 主力異常爆量進場")
             if fd["insider"]:
                 signal.append("⚠️ 內部人申報賣股")
+            if (mg := fd.get("margin")) and mg["squeeze"]:
+                signal.append("🔥 主力潛在軋空")
+            if mg and mg["margin_call"]:
+                signal.append("⚠️ 融資斷頭風險")
             rows.append({
                 "股票": f"{load_name(sym)}({sym.split('.')[0]})",
                 "外資(1日,張)": ins.get("foreign_1d"), "投信(1日,張)": ins.get("trust_1d"),
@@ -2813,7 +2887,8 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         st.caption(f"即時價與今日張數來自證交所 MIS 零延遲報價（15 秒快取，查無時改用 Yahoo）。"
                    f"量比 > {fh.HOT_RATIO} 且上漲 → 🔥 主力異常爆量進場（領先新聞訊號）。三大法人為盤後資料，"
-                   "上櫃股只有最新一日；官方重訊標題列於下方「📢 持股近期重大資訊」。")
+                   "上櫃股只有最新一日；融資融券訊號（🔥 主力潛在軋空／⚠️ 融資斷頭風險）規則同個股雷達；"
+                   "官方重訊標題列於下方「📢 持股近期重大資訊」。")
 
 
 FIRSTHAND_RULE = """
