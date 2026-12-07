@@ -2198,7 +2198,7 @@ USER_MANUAL: list[tuple[str, str]] = [
    - 🔭 **產業願景與未來性**：產業地位與長線題材
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
-   - ⏳ **歷史策略回測驗證**：5 大交易策略在自訂起訖日期（預設近 2 年、最早 5 年前）自動 PK，選出冠軍並解析股性（詳見第 5️⃣ 節）
+   - ⏳ **歷史策略回測驗證**：預設「⏳ AI 時光機盲測」（每月只用當時以前的資料選策略，再用之後的行情驗證真實損益）；也可切換「📊 單一策略全期回測」讓 5 大交易策略在自訂起訖日期（預設近 2 年、最早 5 年前）自動 PK（詳見第 5️⃣ 節）
 
 **🟢 盤中 30 秒自動更新**：首頁與個股工作區頂部有「🟢 開啟盤中 30 秒自動更新」開關。開啟後每 30 秒只局部刷新
 即時報價、籌碼雷達與持倉損益（證交所 MIS 即時成交價），其他區塊與 AI 報告不會重新載入或閃爍；
@@ -2273,6 +2273,33 @@ USER_MANUAL: list[tuple[str, str]] = [
 - ⚠️ 模擬以歷史波動外推，無法預測黑天鵝事件，請當作機率參考而非預言。
 
 **⏳ 歷史策略回測驗證**（個股工作區第 5 個分頁）
+- 分頁最上方的 **回測模式** 切換：**⏳ AI 時光機盲測（無未來視角）**（預設推薦）與 **📊 單一策略全期回測**。
+
+**⏳ AI 時光機盲測（Walk-Forward 無未來視角滾動模擬）**
+- 控制列：**🕰️ 起始進場日期**（預設 1 年前的今天，最早 5 年前）、**結束日期**（預設今天）、**💵 初始本金**（預設 100,000 元，每次增減 10,000 元）。
+  系統會從起始日再往前多抓約 250 天，供第一次決策回顧過去 60 個交易日並計算均線；若股票上市太短，會自動延後起算日並提示。
+- **嚴格時間隔離**：每 **20 個交易日**（約每月）一個決策日 t，AI 只在 t 收盤後讀取 **t 以前**的資料，完全不碰 t 之後的價格或指標：
+  1. **當下市況診斷**（看決策日收盤價、MA20、MA60、MA20 是否較 5 日前上揚、近 20 日漲跌幅、ATR14 波動率與其近 60 日平均倍數、RSI）：
+     - **空頭轉弱**：收盤 < MA60 且 MA20 < MA60，或近 20 日跌幅 ≥ 10%
+     - **動能爆發**：收盤 > MA20 > MA60、近 20 日漲幅 ≥ 10% 且 RSI ≥ 60
+     - **多頭趨勢**：收盤 > MA20、MA20 > MA60 且 MA20 上揚
+     - **區間震盪**：以上皆非
+  2. **近 60 日策略回顧**：把 ② 月線趨勢＋8% 移動停利、④ 帶量突破 20 日新高、③ RSI 超跌低接 三套策略在過去 60 個交易日（[t−60, t]）各回測一次（方式 A 規則），並列出同段買進持有報酬。
+  3. **盲選策略**：綜合分數 = 近 60 日回測報酬率（%）＋與市況吻合**加 8 分**（多頭趨勢→②、動能爆發→④、區間震盪→③、空頭轉弱→⑥ 空手觀望避險；
+     空手觀望的報酬固定為 0），選分數最高者；同分時選與市況吻合者。
+- **樣本外真實演練**：選出的策略從 t 的下一個交易日開盤起執行 20 個交易日，用「方式 A 全進全出」原始規則
+  （訊號收盤判斷、隔日開盤成交，盤中硬停損／止盈以觸價計算），計入券商手續費（含退傭）與證交稅；
+  現金與持股**跨期延續**：換策略時持股不強制賣出，改由新策略的出場規則接手（停損／止盈以原進場價計算），舊策略尚未成交的訊號作廢；
+  改選 ⑥ 空手觀望則隔日開盤全數出清。最後一期可能不足 20 日。
+- **結果區**：📅 盲測期間（交易日數、決策次數、換策略次數、第一次決策日）→ **🕰️ AI 時光機盲測成果卡**
+  （初始本金 ➔ 最終總資金、淨損益、盲測總報酬率、與同期買進持有的金額與報酬差距、MDD 對比）
+  → **💰 盲測總資金（元）成長曲線圖**（紅色粗線為盲測、灰色虛線為買進持有、◆ 標記每次切換策略的時間點、背景色代表當期所選策略：
+  藍＝②、橘＝④、綠＝③、灰＝⑥）→ **📜 AI 時光機決策日誌表** → 各策略被選次數 → 📜 歷史模擬交易明細表。
+- **📜 AI 時光機決策日誌表**逐期列出：決策日期、執行區間、**當時 AI 看到的過去市況依據**（例：收盤站上 MA20／MA60、MA20 上揚、
+  近 20 日漲幅 +8%、ATR、RSI → 判定為【多頭趨勢】）、過去 60 日各策略回顧報酬、**AI 當時盲選的策略**（🔄 表示換了策略，附綜合分數）、
+  以及接下來一期的真實結果：**本期賺賠（元）**、本期報酬率、**期末總資金餘額（元）**與買賣動作筆數。
+
+**📊 單一策略全期回測**
 - 分頁最上方的控制列並排四個欄位：**開始演練日期**（預設 2 年前的今天，最早可選 5 年前）、**結束演練日期**（預設今天）、
   **💵 模擬初始本金**（預設 100,000 元，每次增減 10,000 元）、**🎮 選擇模擬交易方式**（方式 A／B／C，見下）。
   5 套策略都從這筆本金出發，每次買賣依所選券商手續費與證交稅實際扣款，計算可買股數（整股＋零股）與剩餘現金。
@@ -3174,8 +3201,160 @@ def render_champion_card(results: dict[str, dict], champ: str, champ_rule: str, 
             st.markdown(f"**{head}**　{body}")
 
 
+BT_VIEW_WF = "⏳ AI 時光機盲測（無未來視角）"
+BT_VIEW_FULL = "📊 單一策略全期回測"
+WF_EXTRA_DAYS = 130  # 盲測開始日前再多抓的日曆天：60 日回顧窗口＋窗口首日的 MA60 暖機
+WF_COLORS = {bt.S2: "#1565c0", bt.S4: "#ef6c00", bt.S3: "#00897b", bt.WF_CASH: "#9e9e9e"}
+
+
+def bt_trade_fns(symbol: str):
+    """回測共用的買賣成本函式：依所選券商手續費（含退傭）與證交稅（股票 0.3%／ETF 0.1%）。"""
+    rule = fee_rule()
+    tax = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
+
+    def buy_fn(cash: float, price: float) -> tuple[int, int]:
+        n = max_buy_shares(cash, price, rule)
+        return n, _round(n * price) + bt_fee(n, price, rule)
+
+    def sell_fn(n: int, price: float) -> int:
+        return _round(n * price) - bt_fee(n, price, rule) - _floor(n * price * tax)
+
+    return rule, buy_fn, sell_fn
+
+
 def render_backtest(symbol: str, name: str) -> None:
     st.subheader("⏳ 歷史策略回測驗證")
+    view = st.radio("回測模式", [BT_VIEW_WF, BT_VIEW_FULL], index=0, horizontal=True, key="bt_view_mode",
+                    help="AI 時光機盲測：每個月只用「當時以前」的資料選策略，再用之後未知的行情驗證（推薦，最接近實戰）；"
+                         "單一策略全期回測：5 套策略各自跑完整期間後比較（事後回顧，帶有上帝視角）。")
+    if view == BT_VIEW_WF:
+        render_walk_forward(symbol)
+    else:
+        render_backtest_full(symbol)
+
+
+def render_walk_forward(symbol: str) -> None:
+    """⏳ AI 時光機盲測（Walk-Forward）：每 20 個交易日只用過去 60 日資料盲選策略，接著用未知行情真實演練。"""
+    today = pd.Timestamp.now(tz=TZ).date()
+    earliest = (pd.Timestamp(today) - pd.DateOffset(years=BT_MAX_YEARS)).date()
+    d1, d2, d3 = st.columns(3)
+    start = d1.date_input("🕰️ 起始進場日期", value=(pd.Timestamp(today) - pd.DateOffset(years=1)).date(),
+                          min_value=earliest, max_value=today, key="wf_start",
+                          help=f"AI 假裝回到這一天，只知道這天以前的行情。系統會再往前抓約 {WF_EXTRA_DAYS + BT_WARMUP_DAYS} 天，"
+                               f"供第一次決策回顧過去 {bt.WF_LOOKBACK} 個交易日與計算均線。")
+    end = d2.date_input("結束日期", value=today, min_value=earliest, max_value=today, key="wf_end")
+    capital = d3.number_input("💵 初始本金（元）", min_value=10_000, max_value=100_000_000, value=100_000,
+                              step=10_000, format="%d", key="wf_capital")
+    st.caption(f"🔒 **無未來視角規則**：{bt.WF_RULES} 選出的策略以「方式 A 全進全出」規則執行，訊號收盤後判斷、隔日開盤成交，"
+               "買賣計入所選券商手續費（含退傭）與證交稅；現金與持股跨期延續，換策略時持股交給新策略的出場規則接手，"
+               "改選空手觀望則隔日開盤全數出清。")
+    if start >= end:
+        st.warning("起始進場日期必須早於結束日期。")
+        return
+    with st.spinner("下載歷史股價並逐月進行 AI 盲測…"):
+        try:
+            full = load_backtest_range(symbol, start - timedelta(days=WF_EXTRA_DAYS), end)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"歷史股價下載失敗：{e}")
+            return
+        if full.empty:
+            st.warning("查無歷史股價。")
+            return
+        d = bt.wf_prepare(full)
+        days = d.index.normalize()
+        in_range = np.flatnonzero((days >= pd.Timestamp(start)) & (days <= pd.Timestamp(end)))
+        ready = bt.wf_first_ready(d)
+        if not len(in_range) or max(int(in_range[0]), ready + 1) > int(in_range[-1]) - 19:
+            st.warning(f"可盲測的交易日不足 20 天（區間太短，或股票上市未滿約 {bt.WF_LOOKBACK + 60} 個交易日，"
+                       "無法回顧過去 60 日並計算季線），請拉長區間或改選較晚的起始日。")
+            return
+        start_pos, end_pos = max(int(in_range[0]), ready + 1), int(in_range[-1])
+        rule, buy_fn, sell_fn = bt_trade_fns(symbol)
+        r = bt.run_walk_forward(d, start_pos, end_pos, capital, buy_fn, sell_fn)
+    if not r["bh_feasible"]:
+        st.warning("初始本金不足以買進 1 股，請提高本金。")
+        return
+
+    eq, bh, logs = r["equity"], r["bh_equity"], r["logs"]
+    st.info(f"📅 **盲測期間：{r['start']:%Y-%m-%d} 至 {r['end']:%Y-%m-%d}**（{len(eq)} 個交易日、"
+            f"{len(logs)} 次決策、換策略 {r['n_switches']} 次）｜第一次決策日 {logs[0]['decision_day']:%Y-%m-%d} 收盤後"
+            + (f"｜⚠️ 所選起始日 {start} 歷史資料不足，實際從 {r['start']:%Y-%m-%d} 起算"
+               if r["start"].date() > start + timedelta(days=7) else "") + f"｜券商：{rule['label']}")
+
+    fin, bh_fin = eq.iloc[-1], bh.iloc[-1]
+    gain, edge = fin - capital, fin - bh_fin
+    with st.container(border=True):
+        st.markdown("### 🕰️ AI 時光機盲測成果")
+        st.markdown(f"初始本金 **{capital:,.0f} 元** ➔ 最終總資金 **{fin:,.0f} 元**（淨{'賺' if gain >= 0 else '賠'} "
+                    f"<b style='color:{pnl_color(gain)}'>{gain:+,.0f} 元 / {r['total_return']:+.2f}%</b>）；"
+                    f"同期買進持有 ➔ {bh_fin:,.0f} 元（{r['bh_return']:+.2f}%），盲測"
+                    f"<b style='color:{pnl_color(edge)}'>{'多賺' if edge >= 0 else '少賺'} {abs(edge):,.0f} 元</b>。",
+                    unsafe_allow_html=True)
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("最終總資金", f"{fin:,.0f} 元")
+        k2.metric("淨損益", f"{gain:+,.0f} 元")
+        k3.metric("盲測總報酬率", f"{r['total_return']:+.2f}%", f"{r['total_return'] - r['bh_return']:+.2f} 個百分點 vs 買進持有",
+                  delta_color="inverse")
+        k4.metric("買進持有（Buy & Hold）", f"{r['bh_return']:+.2f}%", f"{bh_fin:,.0f} 元", delta_color="off")
+        k5.metric("最大回撤 MDD", f"{r['mdd']:.2f}%", f"買進持有 {r['bh_mdd']:.2f}%", delta_color="off")
+
+    fig = go.Figure()
+    for lg in logs:  # 每期背景色＝當期 AI 盲選的策略
+        fig.add_vrect(x0=lg["first_day"], x1=lg["last_day"], fillcolor=WF_COLORS[lg["choice"]], opacity=0.08,
+                      line_width=0, layer="below")
+    fig.add_trace(go.Scatter(x=bh.index, y=bh, name="買進持有（Buy & Hold）",
+                             line=dict(color="#757575", width=1.8, dash="dash"),
+                             hovertemplate="%{x|%Y-%m-%d}　%{y:,.0f} 元<extra>買進持有</extra>"))
+    fig.add_trace(go.Scatter(x=eq.index, y=eq, name="⏳ AI 盲測總資金", line=dict(color="#c62828", width=3),
+                             hovertemplate="%{x|%Y-%m-%d}　%{y:,.0f} 元<extra>AI 盲測</extra>"))
+    sw = [lg for j, lg in enumerate(logs) if j == 0 or lg["choice"] != logs[j - 1]["choice"]]
+    for k in bt.WF_CHOICES:
+        pts = [lg for lg in sw if lg["choice"] == k]
+        if pts:
+            fig.add_trace(go.Scatter(
+                x=[lg["first_day"] for lg in pts], y=[eq.loc[lg["first_day"]] for lg in pts], mode="markers",
+                name=f"切換為 {k}", marker=dict(symbol="diamond", size=13, color=WF_COLORS[k], line=dict(width=1, color="white")),
+                text=[f"{lg['decision_day']:%Y-%m-%d} 判定【{lg['regime']}】" for lg in pts],
+                hovertemplate="%{text}<br>→ " + k + "<extra></extra>"))
+    fig.add_hline(y=capital, line=dict(color="#bdbdbd", width=1, dash="dot"),
+                  annotation_text=f"初始本金 {capital:,.0f} 元", annotation_position="bottom left")
+    fig.update_layout(title="💰 盲測總資金（元）成長曲線（◆＝AI 切換策略的時間點，背景色＝當期所選策略）", height=480,
+                      yaxis=dict(title="總資金（元）", tickformat=",.0f", ticksuffix=" 元"),
+                      hovermode="x unified", margin=dict(l=10, r=10, t=60, b=10), legend=dict(orientation="h", y=-0.15))
+    st.plotly_chart(fig, width="stretch")
+
+    st.markdown("#### 📜 AI 時光機決策日誌表")
+    rows = []
+    for j, lg in enumerate(logs):
+        p, sc = lg["perf"], lg["score"]
+        rows.append({
+            "決策日期": f"{lg['decision_day']:%Y-%m-%d}",
+            "執行區間": f"{lg['first_day']:%Y-%m-%d} ～ {lg['last_day']:%Y-%m-%d}",
+            "當時 AI 看到的過去市況依據": f"{lg['diag']} → 判定為【{lg['regime']}】",
+            f"過去 {bt.WF_LOOKBACK} 日各策略回顧": (f"②月線 {p[bt.S2]:+.1f}%｜④突破 {p[bt.S4]:+.1f}%｜③低接 {p[bt.S3]:+.1f}%"
+                                              f"｜買進持有 {p['bh']:+.1f}%"),
+            "AI 當時盲選的策略": (("🔄 " if j and lg["choice"] != lg["prev"] else "") + lg["choice"]
+                             + f"（綜合 {sc[lg['choice']]:+.1f} 分）"),
+            "本期賺賠(元)": round(lg["pnl"]),
+            "本期報酬率(%)": lg["pnl"] / lg["start_value"] * 100 if lg["start_value"] else 0.0,
+            "期末總資金餘額(元)": round(lg["end_value"]),
+            "買賣動作": lg["n_actions"],
+        })
+    df_log = pd.DataFrame(rows)
+    sty = (df_log.style.format({"本期賺賠(元)": "{:+,.0f} 元", "本期報酬率(%)": "{:+.2f}%", "期末總資金餘額(元)": "{:,.0f} 元"})
+           .map(lambda v: f"color:{pnl_color(v)};font-weight:600", subset=["本期賺賠(元)", "本期報酬率(%)"]))
+    st.dataframe(sty, hide_index=True, width="stretch")
+    st.caption("🔄 ＝本期與上期選的策略不同。「當時市況依據」與「過去 60 日回顧」只用決策日收盤以前的資料；"
+               "「本期賺賠／期末總資金」是之後 20 個交易日的真實演練結果（最後一期可能不足 20 日）。"
+               "期末總資金＝現金＋持股以當日收盤價扣除賣出成本後的價值。")
+    pick_cnt = Counter(lg["choice"] for lg in logs)
+    st.caption("各策略被選次數：" + "｜".join(f"{k} {pick_cnt.get(k, 0)} 次" for k in bt.WF_CHOICES))
+    render_trade_log(r)
+    st.caption("⚠️ 盲測已杜絕未來資料，但仍未計入滑價、漲跌停無法成交與除權息調整（使用未還原股價）；"
+               "過去的盲測結果不代表未來報酬，僅供評估「動態選策略」方法的實戰可行性。")
+
+
+def render_backtest_full(symbol: str) -> None:
     today = pd.Timestamp.now(tz=TZ).date()
     earliest = (pd.Timestamp(today) - pd.DateOffset(years=BT_MAX_YEARS)).date()
     d1, d2, d3, d4 = st.columns([1, 1, 1, 2.2])
@@ -3210,15 +3389,7 @@ def render_backtest(symbol: str, name: str) -> None:
     if len(scores) < 20:
         st.warning("所選區間可回測的交易日不足 20 天（區間太短，或股票上市未滿 60 個交易日無法計算季線），請拉長區間。")
         return
-    rule = fee_rule()
-    tax = TAX_ETF if symbol.split(".")[0].startswith("00") else TAX_STOCK
-
-    def buy_fn(cash: float, price: float) -> tuple[int, int]:
-        n = max_buy_shares(cash, price, rule)
-        return n, _round(n * price) + bt_fee(n, price, rule)
-
-    def sell_fn(n: int, price: float) -> int:
-        return _round(n * price) - bt_fee(n, price, rule) - _floor(n * price * tax)
+    rule, buy_fn, sell_fn = bt_trade_fns(symbol)
 
     def target_fn(day) -> float | None:  # 第一止盈價（與 K 線圖的 🎯 第一止盈相同算法，只用訊號日以前的資料）
         return (risk_levels(full.loc[:day]) or {}).get("t1")

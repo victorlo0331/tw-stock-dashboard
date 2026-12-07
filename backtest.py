@@ -493,3 +493,179 @@ def max_drawdown(eq: pd.Series) -> float:
     """最大回撤（%，負值）。"""
     peak = eq.cummax()
     return float(((eq / peak) - 1).min() * 100) if len(eq) else 0.0
+
+
+# =====================================================================
+# ⏳ AI 時光機盲測（Walk-Forward 無未來視角滾動模擬）
+# 嚴格時間隔離：決策日 t 收盤後，只用 df.iloc[:t+1]（t 當天以前）的價格與指標做市況診斷與策略回顧；
+# 選出的策略從 t+1 開盤起實際交易 WF_PERIOD 個交易日，期間每天的訊號也只用當天收盤以前的資料、隔日開盤成交。
+# 所有指標（MA／RSI／布林／ATR／20 日新高）皆為只看過去的滾動計算，不含任何未來資料。
+# =====================================================================
+WF_PERIOD = 20     # 每 20 個交易日（約 1 個月）重新診斷並盲選一次
+WF_LOOKBACK = 60   # 決策時回顧過去 60 個交易日
+WF_BONUS = 8       # 策略與當下市況吻合時的加分（百分點）
+WF_CASH = "⑥ 空手觀望避險"
+WF_CHOICES = [S2, S4, S3, WF_CASH]
+REGIME_BULL, REGIME_BURST, REGIME_RANGE, REGIME_BEAR = "多頭趨勢", "動能爆發", "區間震盪", "空頭轉弱"
+WF_REGIME_PICK = {REGIME_BULL: S2, REGIME_BURST: S4, REGIME_RANGE: S3, REGIME_BEAR: WF_CASH}
+WF_RULES = (f"每 {WF_PERIOD} 個交易日的決策日收盤後，只回顧過去 {WF_LOOKBACK} 個交易日：先依均線排列、近 20 日漲跌幅、"
+            f"ATR 波動率與 RSI 判定市況（{'／'.join(WF_REGIME_PICK)}），再把 ②③④ 三套策略在這 {WF_LOOKBACK} 日各自回測一次；"
+            f"綜合分數 = 近 {WF_LOOKBACK} 日回測報酬率（%）＋與市況吻合加 {WF_BONUS} 分（空手觀望的報酬固定為 0，"
+            f"空頭轉弱時同樣加 {WF_BONUS} 分），選分數最高者執行接下來 {WF_PERIOD} 個交易日。")
+
+
+def wf_prepare(df: pd.DataFrame) -> pd.DataFrame:
+    """盲測需要的額外欄位：前一日 MA20、ATR14（真實波動區間 14 日平均，只用當日以前資料）。"""
+    d = add_rule_indicators(df)
+    d["MA20_PREV"] = d["MA20"].shift(1)
+    prev_c = d["Close"].shift(1)
+    tr = pd.concat([d["High"] - d["Low"], (d["High"] - prev_c).abs(), (d["Low"] - prev_c).abs()], axis=1).max(axis=1)
+    d["ATR14"] = tr.rolling(14).mean()
+    return d
+
+
+def _rules_for(d: pd.DataFrame) -> dict[str, dict]:
+    """策略 ②③④ 的方式 A（全進全出）規則，lambda 以 d 的位置索引取值（與 run_strategy 完全相同的條件）。"""
+    c = d["Close"].astype(float).to_numpy()
+    low = d["Low"].astype(float).to_numpy()
+    col = {k: d[k].astype(float).to_numpy()
+           for k in ("MA10", "MA20", "MA20_PREV", "BB_UP", "BB_LO", "HIGH20C", "VOL5", "RSI", "Volume")}
+    return {
+        S2: dict(entry=lambda i: c[i] > col["MA20"][i] and col["MA20"][i] > col["MA20_PREV"][i],
+                 close_exit=lambda i, s: ("收盤跌破 MA20" if c[i] < col["MA20"][i]
+                                          else "自波段高點回落超過 8%（移動停利）" if c[i] < s["peak"] * 0.92 else None),
+                 stop_pct=0.07, tp_pct=None, entry_reason="站上上揚的 MA20"),
+        S3: dict(entry=lambda i: col["RSI"][i] < 30 and low[i] <= col["BB_LO"][i],
+                 close_exit=lambda i, s: "收盤觸及布林上軌（反彈止盈）" if c[i] >= col["BB_UP"][i] else None,
+                 stop_pct=0.08, tp_pct=0.12, entry_reason="RSI < 30 且觸及布林下軌"),
+        S4: dict(entry=lambda i: (c[i] >= col["HIGH20C"][i] and col["VOL5"][i] > 0
+                                  and col["Volume"][i] > col["VOL5"][i] * 1.5),
+                 close_exit=lambda i, s: "收盤跌破 MA10" if c[i] < col["MA10"][i] else None,
+                 stop_pct=0.05, tp_pct=0.15, entry_reason="帶量（> 5 日均量 1.5 倍）創 20 日新高"),
+    }
+
+
+def wf_first_ready(d: pd.DataFrame) -> int:
+    """第一個可以當決策日的位置：當天有 MA60，且往前 WF_LOOKBACK 日的回顧窗口第一天指標都已算出。"""
+    need = ["MA20", "MA60", "RSI", "BB_LO", "HIGH20C", "VOL5", "MA10", "MA20_PREV", "ATR14"]
+    ok = d[need].notna().all(axis=1).to_numpy()
+    for t in range(WF_LOOKBACK, len(d)):
+        if ok[t] and ok[t - WF_LOOKBACK]:
+            return t
+    return len(d)
+
+
+def wf_diagnose(d: pd.DataFrame, t: int) -> dict:
+    """站在位置 t 的收盤後診斷市況：只讀 d.iloc[:t+1]。"""
+    h = d.iloc[: t + 1]
+    row = h.iloc[-1]
+    c, ma20, ma60, rsi = float(row["Close"]), float(row["MA20"]), float(row["MA60"]), float(row["RSI"])
+    ma20_5 = float(h["MA20"].iloc[-6])
+    ret20 = (c / float(h["Close"].iloc[-21]) - 1) * 100
+    atr_pct = float(row["ATR14"]) / c * 100
+    atr_avg = float((h["ATR14"] / h["Close"]).iloc[-WF_LOOKBACK - 1:].mean() * 100)
+    atr_ratio = atr_pct / atr_avg if atr_avg else 1.0
+    slope_up = ma20 > ma20_5
+    if (c < ma60 and ma20 < ma60) or ret20 <= -10:
+        regime = REGIME_BEAR
+    elif c > ma20 > ma60 and ret20 >= 10 and rsi >= 60:
+        regime = REGIME_BURST
+    elif c > ma20 and ma20 > ma60 and slope_up:
+        regime = REGIME_BULL
+    else:
+        regime = REGIME_RANGE
+    pos = lambda v, ma, nm: f"站上 {nm}（{ma:,.2f}）" if v > ma else f"跌破 {nm}（{ma:,.2f}）"  # noqa: E731
+    text = (f"收盤 {c:,.2f} 元，{pos(c, ma20, 'MA20')}、{pos(c, ma60, 'MA60')}，"
+            f"MA20 {'上揚' if slope_up else '下彎'}、{'在 MA60 之上' if ma20 > ma60 else '在 MA60 之下'}；"
+            f"近 20 日{'漲' if ret20 >= 0 else '跌'}幅 {ret20:+.1f}%，ATR 波動率 {atr_pct:.2f}%"
+            f"（為近 {WF_LOOKBACK} 日平均的 {atr_ratio:.2f} 倍）、RSI {rsi:.0f}")
+    return {"regime": regime, "text": text, "close": c, "ret20": ret20, "rsi": rsi, "atr_pct": atr_pct}
+
+
+def wf_lookback_returns(d: pd.DataFrame, t: int, capital: float, buy_fn: BuyFn, sell_fn: SellFn) -> dict[str, float]:
+    """站在 t 回顧 [t−60, t]：②③④ 在這段已知歷史各自回測的報酬率（%），以及同段買進持有。完全不碰 t 之後的資料。"""
+    w = d.iloc[t - WF_LOOKBACK: t + 1]
+    a = _arrays(w)
+    out = {}
+    for k, rule in _rules_for(w).items():
+        eq = _rule_runner(_Book(capital, buy_fn, sell_fn), w, a, **rule)
+        out[k] = (eq[-1] / capital - 1) * 100
+    q, cost = buy_fn(capital, a["Open"][0])
+    out["bh"] = ((capital - cost + (sell_fn(q, a["Close"][-1]) if q else 0)) / capital - 1) * 100
+    return out
+
+
+def wf_choose(regime: str, perf: dict[str, float]) -> tuple[str, dict[str, float]]:
+    """綜合分數最高者勝出；同分時取與市況吻合的策略。"""
+    pick = WF_REGIME_PICK[regime]
+    score = {k: (perf[k] if k != WF_CASH else 0.0) + (WF_BONUS if k == pick else 0) for k in WF_CHOICES}
+    best = max(WF_CHOICES, key=lambda k: (round(score[k], 6), k == pick))
+    return best, score
+
+
+def run_walk_forward(d: pd.DataFrame, start_pos: int, end_pos: int, capital: float,
+                     buy_fn: BuyFn, sell_fn: SellFn) -> dict:
+    """滾動盲測：d 需先經 wf_prepare；在位置 [start_pos, end_pos] 的交易日實際交易，start_pos − 1 為第一個決策日。
+    同一本帳（現金＋持股）跨期延續：換策略時持股不強制賣出，改由新策略的出場規則接手（停損／止盈以原進場價計算）；
+    改選空手觀望時，隔日開盤全數出清。"""
+    a = _arrays(d)
+    rules = _rules_for(d)
+    book = _Book(capital, buy_fn, sell_fn)
+    state = {"entry_px": 0.0, "peak": 0.0}
+    active, pending, reason = None, None, ""
+    equity, logs = [], []
+    idx = d.index
+
+    def signal(j: int):
+        if active == WF_CASH:
+            return ("sell", "AI 改選空手觀望避險") if book.shares > 0 else (None, "")
+        rule = rules[active]
+        if book.shares == 0:
+            return ("buy", rule["entry_reason"]) if rule["entry"](j) else (None, "")
+        r = rule["close_exit"](j, state)
+        return ("sell", r) if r else (None, "")
+
+    for k, i in enumerate(range(start_pos, end_pos + 1)):
+        if k % WF_PERIOD == 0:  # 決策日 t = i − 1 收盤後：診斷＋盲選，只用 t 以前的資料
+            t = i - 1
+            diag = wf_diagnose(d, t)
+            perf = wf_lookback_returns(d, t, capital, buy_fn, sell_fn)
+            choice, score = wf_choose(diag["regime"], perf)
+            if logs:
+                logs[-1]["end_value"] = equity[-1]
+            logs.append({"decision_day": idx[t], "first_day": idx[i], "last_day": idx[min(i + WF_PERIOD - 1, end_pos)],
+                         "regime": diag["regime"], "diag": diag["text"], "perf": perf, "score": score,
+                         "choice": choice, "prev": active, "start_value": equity[-1] if equity else float(capital),
+                         "n_actions_before": len(book.actions)})
+            active = choice
+            pending, reason = signal(t)  # 新策略在決策日收盤重新判斷訊號（舊策略未成交的訊號作廢）
+        day, o, h, lo, c = idx[i], a["Open"][i], a["High"][i], a["Low"][i], a["Close"][i]
+        if pending == "buy" and book.shares == 0:
+            if book.buy(day, o, book.cash, "全額買進", f"{active.split(' ', 1)[-1]}：{reason}"):
+                state = {"entry_px": o, "peak": o}
+        elif pending == "sell" and book.shares > 0:
+            book.sell(day, o, book.shares, "全數出清", reason if active == WF_CASH
+                      else f"{active.split(' ', 1)[-1]}：{reason}")
+        pending = None
+        if book.shares > 0 and active != WF_CASH:
+            rule, ep = rules[active], state["entry_px"]
+            sp, tp = rule["stop_pct"], rule["tp_pct"]
+            name = active.split(" ", 1)[-1]
+            if sp is not None and lo <= ep * (1 - sp):
+                book.sell(day, min(o, ep * (1 - sp)), book.shares, "全數出清", f"{name}：觸發硬停損（−{sp:.0%}）")
+            elif tp is not None and h >= ep * (1 + tp):
+                book.sell(day, max(o, ep * (1 + tp)), book.shares, "全數出清", f"{name}：觸及止盈（+{tp:.0%}）")
+        if book.shares > 0:
+            state["peak"] = max(state["peak"], c)
+        equity.append(book.value(c))
+        if i < end_pos:
+            pending, reason = signal(i)
+    logs[-1]["end_value"] = equity[-1]
+    for j, lg in enumerate(logs):
+        nxt = logs[j + 1]["n_actions_before"] if j + 1 < len(logs) else len(book.actions)
+        lg["n_actions"] = nxt - lg["n_actions_before"]
+        lg["pnl"] = lg["end_value"] - lg["start_value"]
+    dt = d.iloc[start_pos: end_pos + 1]
+    res = _finish(book, dt, _arrays(dt), np.array(equity), capital, buy_fn, sell_fn)
+    return {"name": "⏳ AI 時光機盲測", "mode": None, "logs": logs,
+            "n_switches": sum(1 for j, lg in enumerate(logs) if j and lg["choice"] != logs[j - 1]["choice"]), **res}
