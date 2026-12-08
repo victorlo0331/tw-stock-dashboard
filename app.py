@@ -325,7 +325,14 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
 [class*="st-key-tw_wl_on_"]{border-color:color-mix(in srgb,var(--tw-gold) 55%,transparent);
   box-shadow:inset 3px 0 0 var(--tw-gold),var(--tw-shadow)}
-.tw-wl b{display:block;font-size:.9rem;line-height:1.25}.tw-wl span{font-size:.72rem;opacity:.6;font-family:var(--tw-num)}
+.tw-wl b{display:block;font-size:.84rem;line-height:1.25}.tw-wl span{font-size:.72rem;opacity:.6;font-family:var(--tw-num)}
+
+/* ── 側邊欄：維持 Streamlit 預設寬度（不加寬、不壓縮主畫面），只收斂左右留白並依比例微縮字級、完整換行 ── */
+[data-testid="stSidebarHeader"],[data-testid="stSidebarUserContent"]{padding-left:.55rem!important;padding-right:.55rem!important}
+[data-testid="stSidebar"] :is([data-testid="stRadioOption"] p,.stButton button p,.stFormSubmitButton button p,
+  [data-testid="stExpander"] summary p,[data-testid="stWidgetLabel"] p){font-size:.82rem!important;line-height:1.35;
+  white-space:normal!important;word-break:keep-all;overflow-wrap:anywhere;text-overflow:clip!important;overflow:visible}
+[data-testid="stSidebar"] :is(.stButton button,.stFormSubmitButton button){padding-left:.5rem;padding-right:.5rem}
 
 /* ── 側邊欄功能導覽：隱藏單選圈圈，改為緊湊導覽列（只作用於 .st-key-tw_nav） ── */
 .tw-nav-label{font-size:.75rem;font-weight:600;letter-spacing:.14em;opacity:.55;margin:.15rem 0 .4rem .2rem}
@@ -338,7 +345,7 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 .st-key-tw_nav [data-testid="stRadioOption"]>div>div:first-child:not([data-testid]),
 .st-key-tw_nav [data-testid="stRadioOption"] div:has(+[data-testid="stMarkdownContainer"]){display:none!important}
 .st-key-tw_nav [data-testid="stRadioOption"]>div{gap:0}
-.st-key-tw_nav [data-testid="stRadioOption"] p{font-size:.9rem;line-height:1.35;margin:0}
+.st-key-tw_nav [data-testid="stRadioOption"] p{font-size:.82rem;line-height:1.35;margin:0}
 .st-key-tw_nav [data-testid="stRadioOption"][data-selected],
 .st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked){opacity:1;background-color:rgba(128,128,128,.12);
   border-color:var(--tw-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 1px 2px rgba(0,0,0,.05)}
@@ -2934,6 +2941,8 @@ USER_MANUAL: list[tuple[str, str]] = [
     游標移入其他項目時背景微亮；「圖表區間」等其他選項維持原樣。
   - 使用滑鼠時，卡片在游標移入時約 0.18 秒內上浮 2px、邊框與陰影加深；手機觸控不觸發 hover。
     系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
+  - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem，導覽選單、按鈕、折疊面板標題與欄位標題
+    字級約 13px（0.82rem）、自選股名稱 0.84rem，文字過長時自動換行完整顯示，不會被截成「…」。
   - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
