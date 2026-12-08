@@ -403,6 +403,18 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   .stButton button:hover,.stFormSubmitButton button:hover{
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
+/* ── 主題化 HTML 表格（取代 canvas 表格，跟著配色變數） ── */
+.tw-table{width:100%;border-collapse:separate;border-spacing:0;font-size:.86rem;border:1px solid var(--tw-line);
+  border-radius:10px;overflow:hidden;background-color:var(--bg-card,var(--tw-surface));margin:.25rem 0 .75rem}
+.tw-table th{text-align:left;font-weight:600;font-size:.76rem;letter-spacing:.03em;padding:.5rem .75rem;
+  color:var(--text-secondary,inherit);background:color-mix(in srgb,var(--text-primary,#888) 5%,transparent);
+  border-bottom:1px solid var(--tw-line)}
+.tw-table td{padding:.48rem .75rem;border-bottom:1px solid var(--tw-line);color:var(--text-primary,inherit);line-height:1.4}
+.tw-table tr:last-child td{border-bottom:0}
+.tw-table .r{text-align:right;font-family:var(--tw-num);font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
+@media (hover:hover) and (pointer:fine){.tw-table tbody tr{transition:background-color 160ms var(--tw-ease)}
+  .tw-table tbody tr:hover{background:color-mix(in srgb,var(--text-primary,#888) 4%,transparent)}}
+
 /* ── 精品拋光：1px 漸層微光邊框（Hairline）、立體分段分頁、圖表容器融合、按壓回饋 ── */
 [class*="st-key-tw_card"]{position:relative}
 .tw-tile::after,.tw-mini::after,[class*="st-key-tw_card"]::after,[data-testid="stPlotlyChart"]::after{content:"";
@@ -1499,6 +1511,15 @@ def md_escape(text: str) -> str:
 NEUTRAL = "#424242"  # 舊版中性色；改用 inherit 跟隨淺色／深色主題文字色
 
 
+def html_table(headers: list[str], rows: list[list[str]], right: set[int] = frozenset()) -> str:
+    """主題化 HTML 表格：headers／rows 的純文字一律先 esc()；rows 內要上色的儲存格由呼叫端傳入已組好的安全 HTML。
+    right：靠右對齊（數字欄）的欄位索引。"""
+    head = "".join(f"<th class='{'r' if i in right else ''}'>{esc(h)}</th>" for i, h in enumerate(headers))
+    body = "".join("<tr>" + "".join(f"<td class='{'r' if i in right else ''}'>{c}</td>" for i, c in enumerate(r)) + "</tr>"
+                   for r in rows)
+    return f"<table class='tw-table'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+
+
 def big_number(label: str, value: str, color: str, sub: str | None = None, large: bool = False) -> str:
     """KPI 卡：小字標籤＋大字等寬數字（sub 為次要說明，已在呼叫端確保不含使用者輸入或已跳脫）。"""
     c = "inherit" if color == NEUTRAL else color
@@ -1591,6 +1612,13 @@ def ui_palette() -> dict:
 
 
 # ☕ 黑金暖米雙拼專屬：提示框、表格、下拉彈窗等 Streamlit 內建淺色元件一律改為深可可暖灰底＋燕麥米字（固定字串）
+# 其他深色主題：st.dataframe 是 canvas 繪製、CSS 改不到底色 → 以反相濾鏡轉為深底亮字（保留紅綠色相），工具列同步深色
+DARK_TABLE_CSS = """
+[data-testid="stDataFrame"]{border:1px solid var(--tw-line);border-radius:10px;overflow:hidden}
+[data-testid="stDataFrameResizable"]{filter:invert(.9) hue-rotate(180deg)}
+[data-testid="stElementToolbarButtonContainer"],[data-testid="stElementToolbar"] button{
+  background-color:var(--bg-card)!important;color:var(--text-primary)!important}
+"""
 ESPRESSO_CSS = """
 [data-testid="stAlertContainer"]{background-color:var(--bg-card)!important;border:1px solid var(--tw-line)!important}
 [data-testid="stAlertContainer"] *{color:var(--text-primary)!important}
@@ -1624,6 +1652,8 @@ def palette_css(pal: dict) -> str:
     bars = ":root{--tw-up:%s;--tw-down:%s}" % (up, down) if "up" in ex else ""  # 光條／膠囊也改用主題指定的漲跌色
     if pal["key"] == "espresso":
         bars += ESPRESSO_CSS
+    elif d:
+        bars += DARK_TABLE_CSS
     return f"""<style>
 :root{{--bg-main:{pal['bg']};--bg-card:{pal['card']};--bg-sidebar:{pal['sidebar']};--accent-color:{pal['accent']};
   --accent-text:{pal['accent_text']};--text-primary:{pal['text']};
@@ -3032,8 +3062,12 @@ USER_MANUAL: list[tuple[str, str]] = [
   - ☕ 黑金暖米雙拼另外把 Streamlit 內建的淺色元件全部轉為深可可暖灰底＋燕麥米字：表格（以濾鏡轉成暖灰深底）、
     提示框（左側色條區分資訊金／成功綠／警告橘／錯誤紅）、徽章、下拉選單彈窗、表格工具列；連結改為香檳金色，選中的單選圈圈改為強調色。
     此主題的多空光條與漲跌膠囊使用沉穩紅綠；K 線等 Plotly 圖表的紅綠線色不變。
-  - 其他配色的表格（`st.dataframe`）與提示框（成功／警告／錯誤）的底色由 Streamlit 內建主題決定，不隨配色變化，但文字一律清楚可讀；
-    想讓表格也變深色或淺色，可在右上角「⋮ → Settings」選擇 Dark／Light。
+  - 🌌 彭博極夜黑、🌊 深海量化藍與深色的自訂調色盤：表格（`st.dataframe`）以反相濾鏡轉為深底亮字（紅綠仍保留色相），
+    表格外框改為細邊圓角、工具列同步深色；☀️ 亮白與淺色自訂調色盤維持原本的淺色表格。
+    提示框（成功／警告／錯誤）在這些配色下仍由 Streamlit 內建主題決定底色，但文字一律清楚可讀。
+  - 個股工作區「🎯 量化技術面買賣點分析」的**評分依據**改為跟著配色的 HTML 表格（卡片底色、細邊框、次要文字色表頭），
+    欄名隨閱讀風格切換（白話：看什麼／現在狀況／加減分；專業：評分因子／訊號狀態／分數貢獻），加減分靠右對齊，正分紅、負分綠、0 中性。
+    左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
     （字型由 Google Fonts 載入，載入前先以系統字型顯示）。
@@ -5452,7 +5486,7 @@ def page_stock() -> None:
                     number={"suffix": " 分"},
                     title={"text": f"多空趨勢評分：<b style='color:{label_color}'>{label}</b>"},
                     gauge={
-                        "axis": {"range": [0, 100]},
+                        "axis": {"range": [0, 100], "tickvals": [0, 25, 50, 75, 100]},
                         "bar": {"color": "#424242", "thickness": 0.25},
                         "steps": [
                             {"range": [0, 30], "color": "#a5d6a7"},
@@ -5463,14 +5497,15 @@ def page_stock() -> None:
                         ],
                     },
                 ))
-                gauge.update_layout(height=280, margin=dict(l=20, r=20, t=60, b=10))
+                gauge.update_layout(height=300, margin=dict(l=28, r=28, t=60, b=28))  # 留白讓 0／100 刻度不被切
                 show_chart(gauge, width="stretch")
             with f_col:
                 st.markdown("**評分依據**（基準 50 分）")
-                st.dataframe(
-                    pd.DataFrame(factors, columns=["項目", "狀態", "加減分"]),
-                    hide_index=True, width="stretch",
-                )
+                st.markdown(html_table(
+                    [t_label("看什麼", "評分因子"), t_label("現在狀況", "訊號狀態"), t_label("加減分", "分數貢獻")],
+                    [[esc(name), esc(state), f"<span class='{tcls(tone_of(pts))}'>{pts:+d}</span>" if pts else "0"]
+                     for name, state, pts in factors],
+                    right={2}), unsafe_allow_html=True)
                 k1, k2, k3, k4 = st.columns(4)
                 k1.metric("20 日支撐", f"{support:,.2f}")
                 k2.metric("20 日壓力", f"{resistance:,.2f}")
