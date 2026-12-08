@@ -469,6 +469,10 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   background:transparent!important}
 [data-testid="stMarkdownContainer"] table td{border-bottom:1px solid var(--tw-row-line,rgba(128,128,128,.12))!important}
 .tw-table tr:last-child td{border-bottom:0}
+/* 全站資料表格：表頭與數值同向置中（長段文字欄 .l 例外靠左）；捲動時表頭固定 */
+.tw-table :is(th,td){text-align:center!important;vertical-align:middle!important}
+.tw-table :is(th,td).l{text-align:left!important}
+.tw-table-wrap[style*="max-height"] th{position:sticky;top:0;z-index:1;background:var(--bg-card,var(--tw-surface))}
 .tw-table .r{text-align:right;font-family:var(--tw-num);font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
 @media (hover:hover) and (pointer:fine){.tw-table tbody tr{transition:background-color 160ms var(--tw-ease)}
   .tw-table tbody tr:hover{background:color-mix(in srgb,var(--text-primary,#888) 4%,transparent)}}
@@ -1583,13 +1587,17 @@ def src_chip(kind: str) -> str:
 NEUTRAL = "#424242"  # 舊版中性色；改用 inherit 跟隨淺色／深色主題文字色
 
 
-def html_table(headers: list[str], rows: list[list[str]], right: set[int] = frozenset()) -> str:
+def html_table(headers: list[str], rows: list[list[str]], right: set[int] = frozenset(),
+               left: set[int] = frozenset(), max_h: int | None = None) -> str:
     """主題化 HTML 表格：headers／rows 的純文字一律先 esc()；rows 內要上色的儲存格由呼叫端傳入已組好的安全 HTML。
     right：靠右對齊（數字欄）的欄位索引。"""
-    head = "".join(f"<th class='{'r' if i in right else ''}'>{esc(h)}</th>" for i, h in enumerate(headers))
-    body = "".join("<tr>" + "".join(f"<td class='{'r' if i in right else ''}'>{c}</td>" for i, c in enumerate(r)) + "</tr>"
+    def cls(i: int) -> str:
+        return "l" if i in left else "r" if i in right else ""
+    head = "".join(f"<th class='{cls(i)}'>{esc(h)}</th>" for i, h in enumerate(headers))
+    body = "".join("<tr>" + "".join(f"<td class='{cls(i)}'>{c}</td>" for i, c in enumerate(r)) + "</tr>"
                    for r in rows)
-    return (f"<div class='tw-table-wrap'><table class='tw-table'><thead><tr>{head}</tr></thead>"
+    scroll = f" style='max-height:{int(max_h)}px;overflow-y:auto'" if max_h else ""
+    return (f"<div class='tw-table-wrap'{scroll}><table class='tw-table'><thead><tr>{head}</tr></thead>"
             f"<tbody>{body}</tbody></table></div>")  # 欄位多時可左右捲動，不擠壞版面
 
 
@@ -1597,14 +1605,16 @@ class Raw(str):
     """已組好的安全 HTML 儲存格（只能放程式產生、已跳脫的內容）。"""
 
 
-def dict_table(rows: list[dict], right: tuple[str, ...] = ()) -> str:
+def dict_table(rows: list[dict], right: tuple[str, ...] = (), left: tuple[str, ...] = (),
+               max_h: int | None = None) -> str:
     """list[dict] → 主題化 HTML 表格（取代簡單的 st.dataframe）；一般值會跳脫，Raw 值原樣輸出。"""
     if not rows:
         return ""
     cols = list(dict.fromkeys(k for r in rows for k in r))
     idx = {i for i, c in enumerate(cols) if c in right}
+    lidx = {i for i, c in enumerate(cols) if c in left}
     body = [[v if isinstance(v := r.get(c, ""), Raw) else esc("" if v is None else v) for c in cols] for r in rows]
-    return html_table(cols, body, idx)
+    return html_table(cols, body, idx, lidx, max_h)
 
 
 def num_cell(v, fmt: str, signed: bool = False):
@@ -1781,7 +1791,7 @@ def palette_css(pal: dict) -> str:
   --tw-surface:var(--bg-card);--tw-surface-hover:color-mix(in srgb,var(--bg-card) 93%,var(--text-primary));
   --tw-line:{line};--tw-line-hover:{line_h};--tw-up-text:{up};--tw-down-text:{down};
   --tw-pill:{'rgba(255,255,255,.10)' if d else '#FFFFFF'};--tw-track:{'rgba(255,255,255,.05)' if d else 'rgba(15,23,42,.05)'};
-  --tw-gold-text:{'#F5B700' if d else '#B07D00'};--text-secondary:{text2};--tw-row-line:{'rgba(255,255,255,.06)' if d else 'rgba(15,23,42,.07)'};
+  --tw-gold-text:{'#F5B700' if d else '#B07D00'};--text-secondary:{text2};--tw-row-line:{'rgba(255,255,255,.08)' if d else 'rgba(15,23,42,.07)'};
   --tw-head-line:{'rgba(255,255,255,.14)' if d else 'rgba(15,23,42,.16)'};color-scheme:{'dark' if d else 'light'}}}
 {bars}
 .stApp,[data-testid="stAppViewContainer"],[data-testid="stHeader"],[data-testid="stBottomBlockContainer"]{{
@@ -3165,7 +3175,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   （最新交易日以官方盤後為準），不會一檔一檔請求。
 - 按 **⚡ 載入三大法人／融資融券／集保籌碼雷達** 後，同一位置改為完整的 **⚡ 第一手異動與籌碼雷達**：
   量比、三大法人買賣超、官方重訊則數與異動訊號（判讀方式見第 7️⃣ 節）；本次瀏覽期間保持開啟，重新整理網頁後回到秒開的報價一覽。
-- 報價一覽與籌碼雷達皆為無框線表格：數字欄（表頭與數值一起）靠右切齊、股票與文字欄靠左，儲存格左右留白 12px；欄位太多時可左右捲動。
+- 報價一覽與籌碼雷達皆為無框線表格：表頭與數值置中對齊，儲存格留白 10px 12px；欄位太多時可左右捲動。
   深色主題下表頭為亮銀 #E2E8F0（☕ 為暖米白 #EAE2D3）、內文為霧白 #F8FAFC（☕ 為 #F5EFE6），表格內的漲跌紅綠調亮為 #F87171／#4ADE80。
   籌碼雷達下方說明：白話版只顯示一行重點（紅＝法人買超、綠＝賣超；量比大於 1.8 且上漲＝主力放量進場），專業版保留完整資料來源與規則。
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
@@ -3207,15 +3217,20 @@ USER_MANUAL: list[tuple[str, str]] = [
   - ☕ 黑金暖米雙拼另外把 Streamlit 內建的淺色元件全部轉為深可可暖灰底＋燕麥米字：表格（以濾鏡轉成暖灰深底）、
     提示框（左側色條區分資訊金／成功綠／警告橘／錯誤紅）、徽章、下拉選單彈窗、表格工具列；連結改為香檳金色，選中的單選圈圈改為強調色。
     此主題的多空光條與漲跌膠囊使用沉穩紅綠；K 線等 Plotly 圖表的紅綠線色不變。
-  - 🌌 彭博極夜黑、🌊 深海量化藍與深色的自訂調色盤：表格（`st.dataframe`）以反相濾鏡轉為深底亮字（紅綠仍保留色相），
-    表格外框改為細邊圓角、工具列同步深色；☀️ 亮白與淺色自訂調色盤維持原本的淺色表格。
+  - 🌌 彭博極夜黑、🌊 深海量化藍與深色的自訂調色盤：若仍有 Streamlit 互動表格（`st.dataframe`），以反相濾鏡轉為深底亮字
+    （紅綠仍保留色相）、工具列同步深色；☀️ 亮白與淺色自訂調色盤維持原本的淺色。目前全站資料表格皆已改為下述 HTML 表格。
     提示框（成功／警告／錯誤）在這些配色下仍由 Streamlit 內建主題決定底色，但文字一律清楚可讀。
   - 個股工作區「🎯 量化技術面買賣點分析」的**評分依據**改為跟著配色的 HTML 表格（卡片底色、細邊框、次要文字色表頭），
-    欄名隨閱讀風格切換（白話：看什麼／現在狀況／加減分；專業：評分因子／訊號狀態／分數貢獻），加減分靠右對齊，正分紅、負分綠、0 中性。
+    欄名隨閱讀風格切換（白話：看什麼／現在狀況／加減分；專業：評分因子／訊號狀態／分數貢獻），正分紅、負分綠、0 中性。
     表格採無外框、無垂直格線的現代設計，只保留柔和的水平分隔線（表頭線較明顯）；使用手冊等 Markdown 表格也套用同樣樣式。
   - 「🎯 止盈 × 移動停利 × 停損」價位表、「🧮 資金可買股數與攤平試算機」的分批布局表與攤平模擬表也改為同樣的無框線 HTML 表格，
-    數字欄靠右；「若全數賣出預估淨損益」與「APP 帳面淨損益」依攤平後／賣出後的損益正負上色（紅＝賺、綠＝賠）。
-    其他表格（如首頁報價、回測明細）仍為可排序的互動表格，格線由 Streamlit 繪製。
+    「若全數賣出預估淨損益」與「APP 帳面淨損益」依攤平後／賣出後的損益正負上色（紅＝賺、綠＝賠）。
+  - **全站資料表格統一規格**：評分依據、止盈停損、資金試算、首頁即時報價一覽／籌碼雷達、📅 持股股息與股東會、
+    ⭐ 自選股與持倉明細、🔍 第一階段候選名單、🧪 回測「當時判斷與交易明細」全部為主題化 HTML 表格：
+    表頭與數值**置中對齊**、垂直置中，無任何垂直格線、只留極細水平分隔線，儲存格留白 10px 12px；
+    只有回測明細的「AI 當時看到的過去市況依據」與「買賣動作」兩個長段文字欄靠左。
+    損益、漲跌欄依正負上色（紅＝正／賺、綠＝負／賠）；欄位多時可左右捲動，候選名單與回測明細超過約 520px 高時在表格內上下捲動（表頭固定）。
+    這些表格不提供點欄位標題排序；回測明細原本滑鼠提示的欄位說明改列在表格下方說明文字。使用手冊內的 Markdown 說明表格維持靠左排版。
   - **新聞與重訊列表**：來源標籤為低眩光半透明膠囊（「🏛️ 官方源頭公告」以強調色描邊、「📰 公告新聞」為中性灰），
     標題過長會自然換行完整顯示；深色主題下所有超連結改為亮天藍 #60A5FA（☕ 黑金暖米為香檳暖金 #FBBF24），
     游標移入時更亮並顯示底線。其他 Streamlit 徽章（如關鍵字熱度、籌碼訊號）在深色主題下也轉為深底亮字。
@@ -4677,12 +4692,15 @@ def render_backtest(symbol: str, name: str) -> None:
                      "日期": f"{ot['估算日']:%Y-%m-%d}", "買賣動作": "⏸️ 持有中（以最新收盤價估算，已預扣賣出成本）",
                      "買賣價格": round(ot["估算價"], 2), "股數": ot["股數"], "淨損益(元)": round(ot["pnl"]),
                      "操作後總資金餘額(元)": round(fin)})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=520, column_config={
-        "買賣價格": st.column_config.NumberColumn(format="%.2f"),
-        "淨損益(元)": st.column_config.NumberColumn(format="%+d", help="賣出股數相對平均買進成本（含買進手續費），已扣賣出手續費與證交稅"),
-        "操作後總資金餘額(元)": st.column_config.NumberColumn(
-            format="localized", help="決策列＝決策日收盤的總資金（持股已預扣賣出成本）；買賣列＝操作後現金＋持股 × 成交價"),
-    })
+    for row in rows:
+        row["買賣價格"] = num_cell(row["買賣價格"], "{:,.2f}") if row["買賣價格"] is not None else ""
+        row["股數"] = num_cell(row["股數"], "{:,}") if row["股數"] is not None else ""
+        row["淨損益(元)"] = num_cell(row["淨損益(元)"], "{:+,.0f}", signed=True) if row["淨損益(元)"] is not None else ""
+        row["操作後總資金餘額(元)"] = num_cell(row["操作後總資金餘額(元)"], "{:,.0f}")
+    st.markdown(dict_table(rows, left=("AI 當時看到的過去市況依據（未偷看未來）", "買賣動作"), max_h=520),
+                unsafe_allow_html=True)
+    st.caption("淨損益＝賣出股數相對平均買進成本（含買進手續費），已扣賣出手續費與證交稅；總資金餘額：決策列＝決策日收盤的總資金"
+               "（持股已預扣賣出成本），買賣列＝操作後現金＋持股 × 成交價。")
     st.caption("🧭 決策列只用決策日收盤以前的資料；其下的 🔺 買進／🔻 賣出是接下來約 20 個交易日照該操作方式實際成交的結果。"
                "換操作方式時持股不強制賣出，改由新方式的出場規則接手；改為空手觀望則隔日開盤全數出清。")
     st.caption("⚠️ 盲測已杜絕未來資料，但未計入滑價、漲跌停無法成交與除權息調整（使用未還原股價）；"
@@ -4834,14 +4852,11 @@ def page_home() -> None:
     st.subheader("📅 持股股息與股東會")
     with st.spinner("讀取股利與股東會資料…"):
         rows, errors = dividend_rows(positions)
-    st.dataframe(
-        pd.DataFrame(rows), hide_index=True, width="stretch",
-        column_config={
-            "持有股數": st.column_config.NumberColumn(format="%d"),
-            "每股現金股利": st.column_config.NumberColumn(format="%.4g 元"),
-            "預估可領股息(元)": st.column_config.NumberColumn(format="%d"),
-        },
-    )
+    for r in rows:  # 主題化 HTML 表格（置中對齊、無垂直格線）
+        r["持有股數"] = num_cell(r["持有股數"], "{:,.0f}")
+        r["每股現金股利"] = num_cell(r["每股現金股利"], "{:.4g} 元")
+        r["預估可領股息(元)"] = num_cell(r["預估可領股息(元)"], "{:,.0f}")
+    st.markdown(dict_table(rows), unsafe_allow_html=True)
     st.caption("每股現金股利取證交所最新一期分派（上櫃股改用 Yahoo）；除息日、發放日來自 Yahoo Finance。"
                + (f" ⚠️ {'、'.join(errors)} 暫時無法讀取。" if errors else ""))
 
@@ -5104,20 +5119,14 @@ def render_watchlist_table(wl: list[str], snaps: dict, calcs: dict[str, dict]) -
             "APP帳面淨損益(元)": c["net"] if c else None,
             "APP帳面報酬%": c["net_pct"] if c else None,
         })
-    df = pd.DataFrame(rows)
-    pnl_cols = ["漲跌幅%", "價差損益(元)", "價差報酬%", "APP帳面淨損益(元)", "APP帳面報酬%"]
-
-    def color(v):
-        if v is None or pd.isna(v) or v == 0:
-            return ""
-        return f"color: {UP_COLOR if v > 0 else DOWN_COLOR}; font-weight: 600"
-
-    styled = df.style.map(color, subset=pnl_cols).format({
-        "收盤價": "{:,.2f}", "漲跌幅%": "{:+.2f}%", "持有股數": "{:,}", "買入均價": "{:,.2f}", "市值": "{:,.0f}",
-        "價差損益(元)": "{:+,.0f}", "價差報酬%": "{:+.2f}%", "APP帳面淨損益(元)": "{:+,.0f}", "APP帳面報酬%": "{:+.2f}%",
-    }, na_rep="—")
+    fmts = {"收盤價": "{:,.2f}", "漲跌幅%": "{:+.2f}%", "持有股數": "{:,}", "買入均價": "{:,.2f}", "市值": "{:,.0f}",
+            "價差損益(元)": "{:+,.0f}", "價差報酬%": "{:+.2f}%", "APP帳面淨損益(元)": "{:+,.0f}", "APP帳面報酬%": "{:+.2f}%"}
+    pnl_cols = {"漲跌幅%", "價差損益(元)", "價差報酬%", "APP帳面淨損益(元)", "APP帳面報酬%"}
+    for r in rows:  # 損益欄紅賺綠賠
+        for c, f in fmts.items():
+            r[c] = num_cell(r[c], f, signed=c in pnl_cols)
     st.markdown("**📋 自選股與持倉明細**")
-    st.dataframe(styled, hide_index=True, width="stretch")
+    st.markdown(dict_table(rows), unsafe_allow_html=True)
 
 
 
@@ -5288,14 +5297,12 @@ def page_scan() -> None:
 
         with st.expander(f"📋 第一階段 {ms.STAGE1_SIZE} 檔候選名單"):
             s1 = screen["stage1"][["code", "name", "market", "close", "pct", "lots", "pe", "yield", "s1", "meets"]]
-            st.dataframe(
-                s1.rename(columns={"code": "代號", "name": "名稱", "market": "市場", "close": "收盤", "pct": "漲跌幅%",
-                                   "lots": "成交張數", "pe": "本益比", "yield": "殖利率%", "s1": "初篩分數",
-                                   "meets": "符合條件"}),
-                hide_index=True, width="stretch",
-                column_config={"漲跌幅%": st.column_config.NumberColumn(format="%+.2f"),
-                               "成交張數": st.column_config.NumberColumn(format="%d")},
-            )
+            s1_rows = [{"代號": r["code"], "名稱": r["name"], "市場": r["market"], "收盤": num_cell(r["close"], "{:,.2f}"),
+                        "漲跌幅%": num_cell(r["pct"], "{:+.2f}", signed=True), "成交張數": num_cell(r["lots"], "{:,.0f}"),
+                        "本益比": num_cell(r["pe"], "{:.2f}"), "殖利率%": num_cell(r["yield"], "{:.2f}"),
+                        "初篩分數": num_cell(r["s1"], "{:g}"), "符合條件": "✅" if r["meets"] else "—"}
+                       for r in s1.to_dict("records")]
+            st.markdown(dict_table(s1_rows, max_h=520), unsafe_allow_html=True)
 
         for i in range(0, len(screen["facts"]), 2):
             cols = st.columns(2)
