@@ -199,16 +199,18 @@ st.set_page_config(page_title="台股新聞波動雷達 + AI 買賣點分析", p
 # 視覺系統：同一套卡片／圓角／字級／等寬數字；只用中性半透明色，淺色與深色主題都適用。純靜態字串，不插入任何使用者輸入。
 THEME_CSS = """<style>
 :root{
-  --tw-ease:cubic-bezier(0.23,1,0.32,1);
+  --tw-ease:cubic-bezier(0.22,1,0.36,1);
   --tw-up:#FF4D4F;--tw-down:#00C853;--tw-gold:#F5B700;
   --tw-up-text:#e5383b;--tw-down-text:#0b8a43;--tw-gold-text:#b07d00;
   --tw-line:rgba(128,128,128,.18);--tw-line-hover:rgba(128,128,128,.36);
   --tw-surface:rgba(128,128,128,.05);--tw-surface-hover:rgba(128,128,128,.08);
   --tw-pill:#ffffff;--tw-track:rgba(128,128,128,.10);
-  --tw-radius:14px;--tw-radius-sm:10px;
+  --tw-radius:12px;--tw-radius-sm:10px;
   --tw-num:'JetBrains Mono','Noto Sans TC',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --tw-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 1px 2px rgba(0,0,0,.05),0 2px 8px -4px rgba(0,0,0,.08);
-  --tw-shadow-hover:inset 0 1px 0 rgba(255,255,255,.10),0 2px 4px rgba(0,0,0,.06),0 14px 30px -14px rgba(0,0,0,.30)}
+  --tw-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 1px 1px rgba(0,0,0,.05),0 2px 6px -2px rgba(0,0,0,.10),
+    0 12px 24px -18px rgba(0,0,0,.30);
+  --tw-shadow-hover:inset 0 1px 0 rgba(255,255,255,.09),0 2px 4px rgba(0,0,0,.06),0 16px 32px -16px rgba(0,0,0,.34);
+  --tw-hairline:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.03) 45%,rgba(255,255,255,.07))}
 @media (prefers-color-scheme:dark){:root{
   --tw-up-text:#FF4D4F;--tw-down-text:#00C853;--tw-gold-text:#F5B700;--tw-pill:rgba(255,255,255,.12)}}
 
@@ -217,14 +219,18 @@ THEME_CSS = """<style>
 [data-testid="stMain"] h2,[data-testid="stMain"] h3{letter-spacing:-.015em}
 [data-testid="stMetricValue"],[data-testid="stMetricDelta"],.tw-num,.tw-kpi-value,.tw-big,.tw-mid,.tw-chip{
   font-family:var(--tw-num);font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
-[data-testid="stMetricLabel"] p{font-size:.8rem;opacity:.68;letter-spacing:.02em}
-[data-testid="stMetricValue"]{font-weight:650;letter-spacing:-.02em}
+[data-testid="stMetricLabel"] p{font-size:.78rem;opacity:.6;letter-spacing:.03em}
+[data-testid="stMetricValue"]{font-weight:700;letter-spacing:-.025em}
+/* st.metric 數值依欄寬自動縮放並取消「…」截斷（窄欄的 4 欄 KPI 也能完整顯示價格） */
+[data-testid="stMetric"]{container-type:inline-size}
+[data-testid="stMetricValue"]{font-size:clamp(1rem,13.5cqi,2.25rem)!important}
+[data-testid="stMetricValue"],[data-testid="stMetricValue"] *{text-overflow:clip!important;overflow:visible!important}
 .tw-up{color:var(--tw-up-text)}.tw-down{color:var(--tw-down-text)}.tw-flat{color:inherit;opacity:.85}
 
 /* ── 區塊卡片（Streamlit 容器） ── */
 [class*="st-key-tw_card"]{border:1px solid var(--tw-line);background-color:var(--tw-surface);box-shadow:var(--tw-shadow);
   border-radius:var(--tw-radius);padding:1.25rem 1.35rem 1.1rem;
-  transition:border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
+  transition:border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease)}
 [class*="st-key-tw_card"]:not([class*="st-key-tw_card_news"]) [data-testid="stColumn"]+[data-testid="stColumn"]{
   border-left:1px solid var(--tw-line);padding-left:1.15rem}
 [class*="st-key-tw_card"] [data-testid="stDataFrame"]{border-radius:var(--tw-radius-sm);overflow:hidden}
@@ -237,24 +243,27 @@ THEME_CSS = """<style>
 .tw-bento.c5{grid-template-columns:repeat(5,minmax(0,1fr))}
 .tw-tile{position:relative;overflow:hidden;min-width:0;border:1px solid var(--tw-line);border-radius:var(--tw-radius);
   background-color:var(--tw-surface);box-shadow:var(--tw-shadow);padding:1rem 1.1rem .9rem;
-  transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease),
-    background-color 180ms var(--tw-ease)}
+  transition:transform 160ms var(--tw-ease),border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease),
+    background-color 160ms var(--tw-ease)}
 .tw-tile.span2{grid-column:span 2}.tw-tile.row2{grid-row:span 2}
 .tw-tile.hero{display:flex;flex-direction:column;justify-content:space-between;gap:.5rem}
-.tw-tile[data-tone]::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--tw-bar);
-  box-shadow:0 0 14px 1px var(--tw-bar)}
+.tw-tile[data-tone]::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;
+  background:linear-gradient(90deg,transparent,var(--tw-bar) 18%,var(--tw-bar) 82%,transparent);
+  box-shadow:0 0 12px 0 var(--tw-bar);opacity:.95}
 .tw-tile[data-tone="bull"]{--tw-bar:var(--tw-up)}
 .tw-tile[data-tone="bear"]{--tw-bar:var(--tw-down)}
 .tw-tile[data-tone="flat"]{--tw-bar:var(--tw-gold)}
-.tw-tile-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:.82rem;font-weight:600;
-  opacity:.82;margin-bottom:.45rem}
+.tw-tile-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:.8rem;font-weight:600;
+  opacity:.72;letter-spacing:.02em;margin-bottom:.5rem}
 .tw-tone{font-size:.7rem;font-weight:700;letter-spacing:.06em;padding:.1rem .5rem;border-radius:999px}
 .tw-tone.bull{color:var(--tw-up-text);background:color-mix(in srgb,var(--tw-up) 12%,transparent)}
 .tw-tone.bear{color:var(--tw-down-text);background:color-mix(in srgb,var(--tw-down) 12%,transparent)}
 .tw-tone.flat{color:var(--tw-gold-text);background:color-mix(in srgb,var(--tw-gold) 14%,transparent)}
-.tw-label{font-size:.78rem;opacity:.66;letter-spacing:.02em}
-.tw-big{font-size:2.65rem;font-weight:700;line-height:1.05;letter-spacing:-.035em}
-.tw-mid{font-size:1.55rem;font-weight:700;line-height:1.15;letter-spacing:-.025em}
+.tw-label{font-size:.76rem;opacity:.56;letter-spacing:.03em}
+/* 關鍵數字依卡片寬度自動縮放（容器查詢單位 cqi），一律單行，不會把金額拆成兩行 */
+.tw-tile{container-type:inline-size}
+.tw-big{font-size:clamp(1.5rem,12cqi,2.75rem);font-weight:750;line-height:1.05;letter-spacing:-.04em;white-space:nowrap}
+.tw-mid{font-size:clamp(.95rem,16cqi,1.6rem);font-weight:720;line-height:1.15;letter-spacing:-.03em;white-space:nowrap}
 .tw-kv{display:flex;align-items:baseline;justify-content:space-between;gap:.6rem;font-size:.86rem;
   padding:.34rem 0;border-top:1px dashed var(--tw-line)}
 .tw-kv:first-of-type{border-top:0}
@@ -281,18 +290,19 @@ THEME_CSS = """<style>
 span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var(--tw-ease)}
 
 /* ── 舊版 KPI 元件（其他頁面沿用） ── */
-.tw-kpi-label{font-size:.8rem;opacity:.68;letter-spacing:.02em;margin-bottom:.2rem}
-.tw-kpi-value{font-size:1.65rem;font-weight:700;line-height:1.15;letter-spacing:-.02em}
-.tw-kpi-value.lg{font-size:2.2rem}
+.tw-kpi-label{font-size:.78rem;opacity:.58;letter-spacing:.03em;margin-bottom:.25rem}
+.tw-kpi-value{font-size:1.7rem;font-weight:720;line-height:1.15;letter-spacing:-.025em}
+.tw-kpi-value.lg{font-size:2.4rem;font-weight:750;letter-spacing:-.035em}
 .tw-kpi-sub{font-size:.8rem;opacity:.62;margin-top:.3rem}
 .tw-sub{font-size:.8rem;opacity:.6}
 
 /* ── 國際風向球小卡 ── */
 .tw-mini{position:relative;overflow:hidden;border:1px solid var(--tw-line);background-color:var(--tw-surface);
   box-shadow:var(--tw-shadow);border-radius:var(--tw-radius-sm);padding:.62rem .8rem .55rem;line-height:1.4;
-  transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
-.tw-mini[data-tone]::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--tw-bar);
-  box-shadow:0 0 12px var(--tw-bar)}
+  transition:transform 160ms var(--tw-ease),border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease)}
+.tw-mini[data-tone]::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;
+  background:linear-gradient(90deg,transparent,var(--tw-bar) 18%,var(--tw-bar) 82%,transparent);
+  box-shadow:0 0 10px 0 var(--tw-bar)}
 .tw-mini[data-tone="bull"]{--tw-bar:var(--tw-up)}.tw-mini[data-tone="bear"]{--tw-bar:var(--tw-down)}
 .tw-mini[data-tone="flat"]{--tw-bar:var(--tw-gold)}
 .tw-mini .n{font-size:.74rem;opacity:.68}.tw-mini .v{font-size:.98rem;font-weight:700}.tw-mini .w{font-size:.74rem;font-weight:600}
@@ -302,10 +312,10 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 [data-testid="stTabs"] [role="tablist"]{gap:4px;padding:4px;width:fit-content;max-width:100%;background:var(--tw-track);
   border:1px solid var(--tw-line);border-radius:999px;margin-bottom:.9rem}
 [data-testid="stTabs"] [role="tablist"]::after{display:none}
-[data-testid="stTab"]{padding:0 1.05rem;border-radius:999px;height:2.35rem;transition:color 180ms var(--tw-ease),
-  background-color 180ms var(--tw-ease)}
+[data-testid="stTab"]{padding:0 1.05rem;border-radius:999px;height:2.35rem;transition:color 160ms var(--tw-ease),
+  background-color 160ms var(--tw-ease)}
 [data-testid="stTab"] .react-aria-SelectionIndicator{top:0;bottom:0;height:auto;border-radius:999px;z-index:0;
-  transition:translate 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
+  transition:translate 160ms var(--tw-ease),background-color 160ms var(--tw-ease)}
 [data-testid="stTab"][data-selected] .react-aria-SelectionIndicator{background-color:var(--tw-pill)!important;
   box-shadow:0 1px 2px rgba(0,0,0,.08),0 4px 12px -6px rgba(0,0,0,.25),inset 0 0 0 1px var(--tw-line)}
 [data-testid="stTab"]>:not(.react-aria-SelectionIndicator){position:relative;z-index:1}
@@ -313,9 +323,9 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 
 /* ── 按鈕：懸浮微光邊框＋按壓微縮 ── */
 .stButton button,.stFormSubmitButton button{border-radius:var(--tw-radius-sm);font-weight:600;
-  transition:transform 160ms var(--tw-ease),box-shadow 180ms var(--tw-ease),border-color 180ms var(--tw-ease),
-    background-color 180ms var(--tw-ease)}
-.stButton button:active,.stFormSubmitButton button:active{transform:scale(.98)}
+  transition:transform 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease),border-color 160ms var(--tw-ease),
+    background-color 160ms var(--tw-ease)}
+.stButton button:active,.stFormSubmitButton button:active{transform:scale(.985)}
 
 /* ── 側邊欄：獨立層次＋自選股卡片列表 ── */
 [data-testid="stSidebar"]{border-right:1px solid var(--tw-line);
@@ -325,7 +335,7 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 [data-testid="stSidebar"] hr{margin:1.05rem 0;border-color:var(--tw-line)}
 [class*="st-key-tw_wl_"]{border:1px solid var(--tw-line);border-radius:12px;background-color:var(--tw-surface);
   padding:.45rem .55rem .45rem .7rem;box-shadow:var(--tw-shadow);gap:.25rem;
-  transition:transform 180ms var(--tw-ease),border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease)}
+  transition:transform 160ms var(--tw-ease),border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease)}
 [class*="st-key-tw_wl_on_"]{border-color:color-mix(in srgb,var(--tw-gold) 55%,transparent);
   box-shadow:inset 3px 0 0 var(--tw-gold),var(--tw-shadow)}
 .tw-wl b{display:block;font-size:.84rem;line-height:1.25}.tw-wl span{font-size:.72rem;opacity:.6;font-family:var(--tw-num)}
@@ -385,6 +395,29 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   .stButton button:hover,.stFormSubmitButton button:hover{
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
+/* ── 精品拋光：1px 漸層微光邊框（Hairline）、立體分段分頁、圖表容器融合、按壓回饋 ── */
+[class*="st-key-tw_card"]{position:relative}
+.tw-tile::after,.tw-mini::after,[class*="st-key-tw_card"]::after,[data-testid="stPlotlyChart"]::after{content:"";
+  position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;background:var(--tw-hairline);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+.tw-tile[data-tone="bull"]{background-image:linear-gradient(180deg,color-mix(in srgb,var(--tw-up) 7%,transparent),transparent 46%)}
+.tw-tile[data-tone="bear"]{background-image:linear-gradient(180deg,color-mix(in srgb,var(--tw-down) 7%,transparent),transparent 46%)}
+.tw-tile.hero .tw-big{text-shadow:0 0 28px color-mix(in srgb,currentColor 22%,transparent)}
+[data-testid="stPlotlyChart"]{position:relative;border:1px solid var(--tw-line);border-radius:var(--tw-radius);
+  background-color:var(--bg-card,var(--tw-surface));box-shadow:var(--tw-shadow);padding:.45rem .35rem .25rem;overflow:hidden}
+[data-testid="stTabs"] [role="tablist"]{box-shadow:inset 0 1px 2px rgba(0,0,0,.22),inset 0 0 0 1px var(--tw-line)}
+[data-testid="stTab"]:not([data-selected]) p{opacity:.72;transition:opacity 160ms var(--tw-ease)}
+[data-testid="stTab"][data-selected] .react-aria-SelectionIndicator{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,0) 62%)}
+[data-testid="stTab"],.st-key-tw_nav [data-testid="stRadioOption"]{transition:transform 160ms var(--tw-ease),
+  color 160ms var(--tw-ease),background-color 160ms var(--tw-ease),border-color 160ms var(--tw-ease),opacity 160ms var(--tw-ease)}
+[data-testid="stTab"]:active,.st-key-tw_nav [data-testid="stRadioOption"]:active{transform:scale(.985)}
+@media (hover:hover) and (pointer:fine){
+  [data-testid="stTab"]:not([data-selected]):hover p{opacity:1}
+  [data-testid="stPlotlyChart"]:hover{border-color:var(--tw-line-hover)}
+  [class*="st-key-tw_card"]:hover{box-shadow:var(--tw-shadow-hover)}}
+
 /* ── 平板／手機 ── */
 @media (max-width:900px){
   .tw-bento.c4,.tw-bento.c5{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -404,10 +437,11 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 /* ── 減少動態效果：保留顏色／陰影過渡，移除位移與縮放 ── */
 @media (prefers-reduced-motion:reduce){
   .tw-tile,.tw-mini,[class*="st-key-tw_wl_"],.stButton button,.stFormSubmitButton button{
-    transition:border-color 180ms var(--tw-ease),box-shadow 180ms var(--tw-ease),background-color 180ms var(--tw-ease)}
-  .tw-tile:hover,.tw-mini:hover,[class*="st-key-tw_wl_"]:hover,.stButton button:active,.stFormSubmitButton button:active{
+    transition:border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease),background-color 160ms var(--tw-ease)}
+  .tw-tile:hover,.tw-mini:hover,[class*="st-key-tw_wl_"]:hover,.stButton button:active,.stFormSubmitButton button:active,
+  [data-testid="stTab"]:active,.st-key-tw_nav [data-testid="stRadioOption"]:active{
     transform:none}
-  [data-testid="stTab"] .react-aria-SelectionIndicator{transition:background-color 180ms var(--tw-ease)}}
+  [data-testid="stTab"] .react-aria-SelectionIndicator{transition:background-color 160ms var(--tw-ease)}}
 </style>"""
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1580,6 +1614,12 @@ def palette_css(pal: dict) -> str:
 [data-testid="stApp"] :is(input,textarea)::placeholder{{color:color-mix(in srgb,var(--text-primary) 45%,transparent)!important;
   -webkit-text-fill-color:color-mix(in srgb,var(--text-primary) 45%,transparent)!important}}
 .react-aria-ComboBox button,[data-testid="stDateInput"] button{{color:var(--text-primary)!important}}
+[data-testid="stDateInput"] [role="group"] span{{color:var(--text-primary)!important}}
+[data-testid="stDateInput"] button{{background-color:var(--bg-card)!important;border-color:var(--tw-line)!important}}
+[data-testid="stMetricDelta"]{{background-color:color-mix(in srgb,var(--text-primary) 8%,transparent)!important;
+  height:auto!important;max-width:100%}}
+[data-testid="stMetricDelta"] *,[data-testid="stMetricLabel"] *{{white-space:normal!important;text-overflow:clip!important;
+  overflow:visible!important}}
 [data-testid="stSelectboxVirtualDropdown"],[data-testid="stMultiSelectVirtualDropdown"],
 .react-aria-Popover,.react-aria-Popover [role="listbox"],.react-aria-Popover [role="dialog"]{{
   background-color:var(--bg-card)!important;color:var(--text-primary)!important;border-color:var(--tw-line)!important}}
@@ -1609,18 +1649,22 @@ def palette_css(pal: dict) -> str:
 [data-testid="stTab"][data-selected] .react-aria-SelectionIndicator{{
   box-shadow:0 0 0 1px color-mix(in srgb,var(--accent-color) 45%,transparent),0 0 14px -4px var(--accent-color)!important}}
 @media (hover:hover) and (pointer:fine){{
+  [data-testid="stBaseButton-secondary"]:hover,[data-testid="stBaseButton-secondaryFormSubmit"]:hover{{
+    background-color:var(--tw-surface-hover);border-color:var(--tw-line-hover)}}
   [data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-primaryFormSubmit"]:hover{{
     box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-color) 28%,transparent),0 6px 16px -8px var(--accent-color)!important}}}}
 </style>"""
 
 
 def show_chart(fig, **kw) -> None:
-    """所有 Plotly 圖表統一走這裡：底色、文字與格線跟著目前配色，避免深色頁面出現白色圖表方塊或看不清的文字。
+    """所有 Plotly 圖表統一走這裡：圖表底色透明、融入外層卡片容器（CSS：卡片底色＋微光邊框＋12px 圓角），
+    文字、格線與滑鼠提示框跟著目前配色，避免深色頁面出現白色圖表方塊或看不清的文字。
     K 線、損益等紅漲綠跌顏色由各圖表自行指定，不受影響。"""
     pal = ui_palette()
     grid = "rgba(255,255,255,0.08)" if pal["dark"] else "rgba(15,23,42,0.08)"
-    fig.update_layout(paper_bgcolor=pal["card"], plot_bgcolor=pal["card"], font_color=pal["text"],
-                      title_font_color=pal["text"], legend_font_color=pal["text"])
+    fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font_color=pal["text"],
+                      title_font_color=pal["text"], legend_font_color=pal["text"], legend_bgcolor="rgba(0,0,0,0)",
+                      hoverlabel=dict(bgcolor=pal["card"], bordercolor=grid, font_color=pal["text"]))
     fig.update_xaxes(gridcolor=grid, zerolinecolor=grid, linecolor=grid, tickfont_color=pal["text"],
                      title_font_color=pal["text"])
     fig.update_yaxes(gridcolor=grid, zerolinecolor=grid, linecolor=grid, tickfont_color=pal["text"],
@@ -2952,14 +2996,22 @@ USER_MANUAL: list[tuple[str, str]] = [
     更早的歷史 K 線沿用 Yahoo Finance。官方暫時連不上時自動改用 Yahoo；兩邊都缺收盤價的日子會略過，不會讓頁面報錯。
     套用範圍：個股 K 線與指標、首頁持倉損益、自選股、預算智慧選股與歷史策略回測。
     有持股時另有「💰 即時預估淨損益」看板（持倉即時市值、含次月退傭實拿）。
-  - **狀態指示光條**：有多空意義的卡片頂部有 3px 光條與「偏多／偏空／中性」標籤——紅＝偏多、綠＝偏空、金＝中性；
-    國際風向球小卡則是紅＝順風、綠＝逆風、金＝中性。
-  - **分頁**改為膠囊分段控制器，選中的分頁以白色（深色主題為半透明）底卡標示並平滑滑動；按鈕游標移入時邊框出現淡淡光暈，按下時微縮。
+  - **狀態指示光條**：有多空意義的卡片頂部有 2px 兩端漸隱的微光指示線與「偏多／偏空／中性」標籤——紅＝偏多、綠＝偏空、金＝中性；
+    偏多／偏空卡片上緣另有極淡的紅／綠漸層底光。國際風向球小卡則是紅＝順風、綠＝逆風、金＝中性。
+  - **卡片材質**：卡片、儀表卡與圖表一律 12px 圓角、多層柔和陰影，外框疊一層 1px 上亮下暗的漸層微光邊（深色配色較明顯）；
+    首頁預估淨損益、個股報價等關鍵數字加大加粗並用等寬數字對齊（依卡片寬度自動縮放、一律單行），輔助標籤改為較淡的灰階。
+  - **圖表**：所有 Plotly 圖表（K 線、河流圖、模擬與回測等）底色透明，放在與卡片同色、同圓角與微光邊框的容器中，
+    滑鼠提示框也跟著目前配色。
+  - **st.metric 數字卡**：數值依欄寬自動縮放、不再被截成「…」；下方比較膠囊（例如「買進持有 +44.71%」）改為跟配色一致的半透明底，
+    文字過長時換行完整顯示，標籤過長也會換行。日期選擇欄的日期文字與右側日曆按鈕也跟著配色，深色主題下清楚可讀。
+  - **分頁**為膠囊分段控制器：外層軌道有內凹陰影，選中的分頁以帶上緣微光的白色（深色主題為半透明）底卡標示並平滑滑動，
+    未選中的分頁文字較淡、游標移入時變清楚。按鈕游標移入時邊框微亮、背景柔和提亮並出現淡淡光暈；
+    按鈕、分頁與左側導覽選項按下時縮到 98.5%。
   - **側邊欄自選股**改為卡片列表，目前分析中的股票以金色左邊條與「▶」標示。
   - **側邊欄功能導航選單**改為緊湊導覽列（不顯示單選圈圈）：目前所在頁面以淡底卡片、粗體與左側 3px 強調色指示條標示，
     游標移入其他項目時背景微亮；「圖表區間」等其他選項維持原樣。
-  - 使用滑鼠時，卡片在游標移入時約 0.18 秒內上浮 2px、邊框與陰影加深；手機觸控不觸發 hover。
-    系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
+  - 所有過渡動畫統一 0.16 秒、`cubic-bezier(0.22, 1, 0.36, 1)` 曲線。使用滑鼠時，卡片在游標移入時上浮 2px、邊框與陰影加深；
+    手機觸控不觸發 hover。系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
   - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem。導覽選單、按鈕、折疊面板標題、
     欄位標題與底部切換字級 0.78rem（約 12.5px）、內距 6px 8px，**一律單行顯示**（不換行、不出現「…」）；自選股名稱 0.84rem。
   - 🧭 功能導覽選單字級 0.90rem（約 14.5px）、內距 9px 12px，選項撐滿整列寬度。
