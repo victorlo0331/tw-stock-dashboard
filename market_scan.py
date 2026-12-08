@@ -224,12 +224,15 @@ class _LenientSSLAdapter(HTTPAdapter):
 
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (tw-stock-dashboard)", "Accept": "application/json"}
+# 網站：任何官方端點 4 秒（連線／兩次收到資料的間隔）沒回應就放棄並降級，不卡住整頁。
+# GitHub Actions 排程（daily_alert.py）不需秒開，會在啟動時自行調長。
+DEFAULT_TIMEOUT = 4
 
 
 def _request(method: str, url: str, **kw) -> requests.Response:
     """三段式 SSL 處理：一般驗證 → 寬鬆旗標（仍驗證憑證）→ 最後才對這些公開唯讀資料關閉驗證。"""
     kw.setdefault("headers", _HEADERS)
-    kw.setdefault("timeout", 30)
+    kw.setdefault("timeout", DEFAULT_TIMEOUT)
     try:
         r = requests.request(method, url, **kw)
     except requests.exceptions.SSLError:
@@ -405,7 +408,7 @@ def _round(v, nd=2):
 def fetch_main_business(code: str) -> dict:
     """公開資訊觀測站「公司基本資料」：主要經營業務＋中文產業別（逐檔查詢，查無時回傳空 dict）。"""
     r = _request("POST", MOPS_PROFILE, json={"companyId": code},
-                 headers={**_HEADERS, "Content-Type": "application/json"}, timeout=15)
+                 headers={**_HEADERS, "Content-Type": "application/json"})
     res = (r.json() or {}).get("result") or {}
     val = lambda k: str((res.get(k) or {}).get("value") or "").strip()  # noqa: E731
     biz = re.sub(r"[、，,]{2,}", "、", val("mainBusiness")).strip("、，, ")

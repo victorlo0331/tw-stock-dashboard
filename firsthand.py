@@ -481,7 +481,6 @@ def tdcc_text(t: dict) -> str:
 # ---------------------------------------------------------------------
 # 證交所網站版「每日收盤行情（全部）」：參數寫 response=json 但實際回傳 UTF-8 CSV，比 OpenAPI 版更早更新
 TWSE_DAY_ALL = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json"
-OFFICIAL_TIMEOUT = 10
 
 
 def _roc_ts(s) -> pd.Timestamp | None:
@@ -510,23 +509,23 @@ def _twse_day_rows(text: str) -> list[list[str]]:
 
 def fetch_official_daily() -> tuple[dict[str, dict], list[str]]:
     """上市＋上櫃最新一個交易日的官方開高低收量（成交股數）。
-    回傳 ({"2330.TW": {...}, "6488.TWO": {...}}, 錯誤清單)；只保留普通股與 ETF，單一來源失敗時略過該市場。"""
+    回傳 ({"2330.TW": {...開高低收量, "name": 中文簡稱}, ...}, 錯誤清單)；只保留普通股與 ETF，單一來源失敗時略過該市場。"""
     out, errors = {}, []
     try:
-        text = ms._request("GET", TWSE_DAY_ALL, timeout=OFFICIAL_TIMEOUT).content.decode("utf-8-sig", "replace")
+        text = ms._request("GET", TWSE_DAY_ALL).content.decode("utf-8-sig", "replace")
         for r in _twse_day_rows(text):
             # 日期, 證券代號, 證券名稱, 成交股數, 成交金額, 開盤價, 最高價, 最低價, 收盤價, ...
             code = r[1].strip()
             if ms.KEEP_CODE_RE.match(code) and (q := _ohlcv(_roc_ts(r[0]), r[5], r[6], r[7], r[8], r[3])):
-                out[code + ".TW"] = q
+                out[code + ".TW"] = {**q, "name": r[2].strip()}
     except Exception as e:  # noqa: BLE001
         errors.append(f"證交所每日收盤行情：{type(e).__name__}")
     try:
-        for r in ms._request("GET", ms.TPEX_DAY, timeout=OFFICIAL_TIMEOUT).json():
+        for r in ms._request("GET", ms.TPEX_DAY).json():
             code = str(r.get("SecuritiesCompanyCode", "")).strip()
             if ms.KEEP_CODE_RE.match(code) and (q := _ohlcv(_roc_ts(r.get("Date")), r.get("Open"), r.get("High"),
                                                              r.get("Low"), r.get("Close"), r.get("TradingShares"))):
-                out[code + ".TWO"] = q
+                out[code + ".TWO"] = {**q, "name": str(r.get("CompanyName", "")).strip()}
     except Exception as e:  # noqa: BLE001
         errors.append(f"櫃買中心每日收盤行情：{type(e).__name__}")
     return out, errors

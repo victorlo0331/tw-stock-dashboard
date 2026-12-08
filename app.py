@@ -6,8 +6,10 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -19,6 +21,7 @@ import streamlit as st
 import yfinance as yf
 from bs4 import BeautifulSoup
 from plotly.subplots import make_subplots
+from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 
 import backtest as bt
 import cloud
@@ -406,8 +409,8 @@ def load_history(symbol: str, period: str) -> tuple[pd.DataFrame, pd.DataFrame]:
 def load_name(symbol: str) -> str:
     if symbol in COMMON_STOCKS:
         return COMMON_STOCKS[symbol]
-    if symbol in market_name_map():  # 官方盤後總表的中文名稱
-        return market_name_map()[symbol]
+    if name := (official_daily().get(symbol) or {}).get("name"):  # 官方盤後中文簡稱（與日 K 共用同一份快取）
+        return name
     try:
         info = yf.Ticker(symbol).info
         return info.get("longName") or info.get("shortName") or symbol
@@ -425,8 +428,8 @@ def fetch_google_news(query: str, limit: int = 20, lang: str = "zh") -> list[dic
     """Google News RSS。lang="zh"：台灣繁中；lang="en"：美國英文國際財經新聞。"""
     locale = "hl=en-US&gl=US&ceid=US:en" if lang == "en" else "hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     url = f"https://news.google.com/rss/search?q={quote(query)}&{locale}"
-    try:
-        feed = feedparser.parse(url)
+    try:  # feedparser 直接連網沒有超時設定：改由 _request 下載（4 秒超時），失敗回傳空清單
+        feed = feedparser.parse(ms._request("GET", url, headers={"User-Agent": "Mozilla/5.0 (tw-stock-dashboard)"}).content)
     except Exception:
         return []
     items = []
@@ -1811,6 +1814,11 @@ def sync_watchlist_storage() -> None:
     if "wl_nonce" not in st.session_state:
         import uuid
         st.session_state.wl_nonce = uuid.uuid4().hex
+    try:  # 瀏覽器回報的已存清單在本輪開始前就已存在 session_state：先還原，不必再整頁重跑一次
+        prev = st.session_state.get("wl_store")
+        apply_stored_watchlist(prev.get("saved") if prev else None)
+    except Exception:  # noqa: BLE001
+        pass
     synced = st.session_state.get("wl_synced", False)
     res = _wl_store(
         key="wl_store",
@@ -2298,6 +2306,65 @@ def final_hist_chart(final: np.ndarray, summ: dict) -> go.Figure:
     return fig
 
 
+@st.cache_data(ttl=600, max_entries=20, show_spinner=False)
+def batch_quotes(symbols: tuple[str, ...]) -> dict[str, dict]:
+    """單次 yf.download 批次抓所有股票近 5 日日 K（threads=True，不逐檔請求），最新交易日以官方盤後覆蓋。
+    回傳 {代號: {"close": 最新價, "prev": 前一交易日收盤或 None}}；抓不到的股票不會出現在結果中。"""
+    if not symbols:
+        return {}
+    try:
+        raw = yf.download(list(symbols), period="5d", group_by="ticker", auto_adjust=False,
+                          threads=True, progress=False, timeout=4)
+    except Exception:  # noqa: BLE001
+        raw = pd.DataFrame()
+    out = {}
+    for s in symbols:
+        try:
+            d = raw[s][["Open", "High", "Low", "Close", "Volume"]].copy()
+            d.index = d.index.tz_localize(None) if d.index.tz is not None else d.index
+            d = with_official(d, s)
+        except (KeyError, TypeError, AttributeError):
+            d = pd.DataFrame()
+        if not d.empty:
+            out[s] = {"close": float(d["Close"].iloc[-1]),
+                      "prev": float(d["Close"].iloc[-2]) if len(d) > 1 else None}
+        elif q := official_daily().get(s):  # Yahoo 查無時只用官方最新收盤
+            out[s] = {"close": float(q["Close"]), "prev": None}
+    del raw
+    return out
+
+
+def quote_key(symbols) -> tuple[str, ...]:
+    """批次報價的快取鍵：去重＋排序，同一組股票不論順序都共用一份快取。"""
+    return tuple(sorted(set(symbols)))
+
+
+def quick_calcs(positions: dict[str, dict]) -> dict[str, dict]:
+    """持倉損益（批次報價版，只算抓得到股價的持股）：側邊欄資產水位用，不必逐檔下載 2 年日 K。"""
+    q = batch_quotes(quote_key(positions))
+    return {sym: calc_position(sym, p["shares"], p["cost"], q[sym]["close"])
+            for sym, p in positions.items() if q.get(sym)}
+
+
+def prefetch(calls) -> None:
+    """平行預熱快取：把多個互不相依、內部只呼叫 @st.cache_data 函式的工作丟到執行緒池同時跑，
+    主程式接著照原順序呼叫時就直接命中快取。任何失敗都忽略（主程式會自行降級）。"""
+    calls = list(calls)
+    if len(calls) < 2:
+        return
+    ctx = get_script_run_ctx()
+
+    def run(fn):
+        add_script_run_ctx(threading.current_thread(), ctx)
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            pass
+
+    with ThreadPoolExecutor(max_workers=min(6, len(calls))) as ex:
+        list(ex.map(run, calls))
+
+
 def stock_snapshot(symbol: str, period: str) -> dict | None:
     try:
         _, full = load_history(symbol, period)
@@ -2318,18 +2385,10 @@ def stock_snapshot(symbol: str, period: str) -> dict | None:
     }
 
 
-def portfolio_calcs(period: str) -> tuple[dict[str, dict], dict[str, dict | None]]:
-    """持倉損益（只算抓得到股價的持股）與各持股的行情快照。"""
-    snaps = {sym: stock_snapshot(sym, period) for sym in st.session_state.positions}
-    calcs = {sym: calc_position(sym, p["shares"], p["cost"], float(snaps[sym]["close"]))
-             for sym, p in st.session_state.positions.items() if snaps.get(sym)}
-    return calcs, snaps
-
-
 def asset_level(period: str, calcs: dict[str, dict] | None = None) -> dict | None:
     """資產水位：持倉總市值 + 可用現金。兩者皆為 0 時回傳 None。"""
     if calcs is None:
-        calcs = portfolio_calcs(period)[0]
+        calcs = quick_calcs(st.session_state.positions)
     mv = sum(c["market_value"] for c in calcs.values())
     cash = st.session_state.get("cash", 0)
     total = mv + cash
@@ -2350,15 +2409,6 @@ def load_market_table() -> tuple[pd.DataFrame, list[str]]:
     table, errors = ms.build_market_table(raw), raw["errors"]
     del raw
     return table, errors
-
-
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
-def market_name_map() -> dict[str, str]:
-    try:
-        df, _ = load_market_table()
-        return dict(zip(df["symbol"], df["name"])) if not df.empty else {}
-    except Exception:
-        return {}
 
 
 @st.cache_data(ttl=1800, max_entries=20, show_spinner=False)
@@ -2795,8 +2845,11 @@ cloud_restore()  # 登入者：雲端資料優先；未登入或連不上：沿�
 USER_MANUAL: list[tuple[str, str]] = [
     ("1️⃣ 快速上手 4 步驟", """
 **🏠 首頁：個人投資戰情室**（打開網站預設進入，左側選單第 1 項）
-- ⚡ **第一手異動與籌碼雷達**（最上方）：持股（沒有持股時改看自選股）的證交所 MIS 即時價、今日累積張數、量比、三大法人買賣超與官方重訊則數，
-  以及持股與自選股的內部人申報賣股預警（判讀方式見第 7️⃣ 節）。
+- ⚡ **即時報價一覽**（最上方，秒開）：持股（沒有持股時改看自選股）的即時價、漲跌%、今日張數與報價來源，
+  以及持股與自選股的內部人申報賣股預警。即時價優先用證交所 MIS（1 次請求取回全部股票），查無時用 Yahoo **單次批次**下載近 5 日行情
+  （最新交易日以官方盤後為準），不會一檔一檔請求。
+- 按 **⚡ 載入三大法人／融資融券／集保籌碼雷達** 後，同一位置改為完整的 **⚡ 第一手異動與籌碼雷達**：
+  量比、三大法人買賣超、官方重訊則數與異動訊號（判讀方式見第 7️⃣ 節）；本次瀏覽期間保持開啟，重新整理網頁後回到秒開的報價一覽。
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
   總投入成本、目前總市值、可用現金餘額。
 - 🎨 **介面外觀與配色**（左側工具列最下方「🎨 介面外觀與配色」折疊區）：
@@ -2846,6 +2899,14 @@ USER_MANUAL: list[tuple[str, str]] = [
    - 🎲 **未來走勢千次模擬與劇本**：蒙地卡羅機率扇形圖與多空劇本推演
    - 🔗 **供應鏈全景與新訂單情報**：近 60 天新訂單／合作案，以及上中下游供應鏈拆解（詳見第 6️⃣ 節）
    - ⏳ **歷史策略回測驗證**：無未來視角滾動盲測——從自訂開始日（預設 1 年前、最早 5 年前）進場，每月只用當時以前的市況決定操作方式，再用之後的真實行情驗證損益（詳見第 5️⃣ 節）
+
+**⚡ 秒開載入機制**：
+- 首頁只載入報價、帳面資產、股利與持股新聞；籌碼雷達、全市場潛力股海選、月營收與 2 年本益比河流圖、個股深度籌碼都要**按下按鈕或進入該頁**才讀取。
+- 首頁的股利資料與各持股新聞**同時平行讀取**，不再一檔接一檔排隊；開啟籌碼雷達時各股籌碼也同時讀取。
+- 左側自選股名稱直接取自官方盤後行情（與日 K 共用同一份快取）；側邊欄「📊 資產水位」改用批次報價計算，不必逐檔下載 2 年日 K。
+- 證交所、櫃買中心、公開資訊觀測站與 Google News 的連線一律 **4 秒超時**：任一官網 4 秒沒有回應就放棄，該區塊顯示「暫無資料」或改用備援來源，
+  不會卡住整頁（每日戰報排程不需秒開，維持較長的超時）。所有官方資料都有快取，同一份資料在快取期間不會重複下載。
+- 首次開啟網站時，從瀏覽器還原自選股與持倉後會在同一次畫面完成寫回，不需要額外重新載入一次整頁。
 
 **🟢 盤中 30 秒自動更新**：首頁與個股工作區頂部有「🟢 開啟盤中 30 秒自動更新」開關。開啟後每 30 秒只局部刷新
 即時報價、籌碼雷達與持倉損益（證交所 MIS 即時成交價），其他區塊與 AI 報告不會重新載入或閃爍；
@@ -3002,7 +3063,8 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 掃描結果保留到當天，換股票或隔天需重新掃描；ETF 沒有單一公司供應鏈，結果僅供參考。
 """),
     ("7️⃣ 第一手情報源判讀（重訊＋籌碼＋爆量）", """
-媒體新聞通常比股價慢半拍，系統另外直接串接官方第一手資料，在 **🏠 首頁** 與 **📈 個股深度分析工作區** 最上方的
+媒體新聞通常比股價慢半拍，系統另外直接串接官方第一手資料，在 **🏠 首頁**（按「⚡ 載入三大法人／融資融券／集保籌碼雷達」後顯示）
+與 **📈 個股深度分析工作區** 最上方的
 **⚡ 第一手異動與籌碼雷達**（個股工作區）以 4 張儀表卡呈現，頂部光條讓多空 1 秒判讀：
 - 🏦 **三大法人買賣超**：外資、投信最新一日（大字）與近 5 日累計；外資＋投信當日合計 > 0 為偏多（紅）、< 0 偏空（綠）、0 中性（金）。
 - ⚡ **即時量價**：MIS 成交價、漲跌幅膠囊、量比與今日／均量張數；🔥 爆量上漲為偏多，否則依漲跌判斷。
@@ -3093,6 +3155,9 @@ GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 
   A：請從之前加入的**書籤**打開，或貼上備份的完整網址（見第 2️⃣ 節）。
 - **Q：看不到 AI 分析？**
   A：需設定 Gemini API Key（後台 Secrets 或左側「🤖 AI 設定」手動輸入）；未設定時仍可使用量化技術面分析。
+- **Q：網站打開很慢？**
+  A：首頁預設只載入報價與資產等輕量資料（見第 1️⃣ 節「⚡ 秒開載入機制」）；第一次開啟或 Streamlit Cloud 剛從休眠喚醒時，
+  需要先下載官方盤後行情並建立快取，之後的操作會快很多。籌碼雷達、海選與河流圖都是按下按鈕才讀取。
 - **Q：股價好像不是即時的？**
   A：日 K 的**最新交易日以證交所／櫃買中心官方盤後資料為主**（每 15 分鐘檢查一次，通常收盤後約 1 小時內更新），
   更早的歷史與當天盤中的日 K 來自 Yahoo Finance（約 15–20 分鐘延遲）；即時成交價請看「⚡ 即時量價」（證交所 MIS，15 秒更新）。
@@ -3852,18 +3917,55 @@ def render_firsthand_radar(fd: dict) -> None:
                    + (f" ⚠️ {'、'.join(fd['errors'])}暫時無法讀取。" if fd["errors"] else ""))
 
 
+def render_insider_alerts(symbols: list[str]) -> None:
+    """持股與自選股的內部人申報轉讓預警（上市＋上櫃各 1 次請求、30 分鐘快取）。"""
+    try:
+        insider, _ = load_insider()
+    except Exception:  # noqa: BLE001
+        insider = {}
+    for sym in dict.fromkeys(symbols):
+        for it in insider.get(sym.split(".")[0], []):
+            st.error(f"⚠️ **內部人申報賣股預警｜{md_escape(load_name(sym))}（{sym}）**：{md_escape(fh.insider_text(it))}")
+
+
+def render_home_quotes(targets: list[str], watch: list[str]) -> None:
+    """首頁秒開版：內部人預警＋即時報價清單（MIS 1 次＋yf.download 1 次批次），籌碼雷達等使用者按下才載入。"""
+    with st.container(key="tw_card_radar_home"):
+        card_title("⚡ 即時報價一覽")
+        render_insider_alerts(targets + watch)
+        rt_map, yq = mis_quotes(targets), batch_quotes(quote_key(targets))
+        rows = []
+        for sym in targets:
+            rt, q = rt_map.get(sym) or {}, yq.get(sym) or {}
+            price, prev, src = rt.get("price"), rt.get("prev"), "證交所 MIS"
+            if not price:
+                price, prev, src = q.get("close"), q.get("prev"), "Yahoo／官方盤後"
+            rows.append({
+                "股票": f"{load_name(sym)}({sym.split('.')[0]})",
+                "即時價": round(price, 2) if price else None,
+                "漲跌%": round((price / prev - 1) * 100, 2) if price and prev else None,
+                "今日張數": rt.get("lots"),
+                "報價來源": src if price else "—",
+            })
+        if rows:
+            tbl = pd.DataFrame(rows)
+            st.dataframe(tbl.style.map(tw_signed_color, subset=["漲跌%"])
+                         .format({"即時價": "{:,.2f}", "漲跌%": "{:+.2f}%", "今日張數": "{:,.0f}"}, na_rep="—"),
+                         hide_index=True, width="stretch")
+        st.button("⚡ 載入三大法人／融資融券／集保籌碼雷達", key="home_radar_load", width="stretch",
+                  on_click=lambda: st.session_state.update(home_radar_on=True),
+                  help="籌碼資料需要多次讀取官方日報，為了讓首頁秒開改為按下才載入；本次瀏覽期間會保持開啟。")
+        st.caption("即時價優先用證交所 MIS 零延遲報價（15 秒快取），查無時用 Yahoo 近 5 日批次報價（最新交易日以官方盤後為準）。")
+
+
 def render_home_radar(targets: list[str], watch: list[str]) -> None:
     """首頁最上方：持股（無持股時為自選股）的籌碼／量能一覽，加上持股與自選股的內部人申報預警。"""
     with st.container(key="tw_card_radar_home"):
         card_title("⚡ 第一手異動與籌碼雷達")
-        try:
-            insider, _ = load_insider()
-        except Exception:  # noqa: BLE001
-            insider = {}
-        for sym in dict.fromkeys(targets + watch):
-            for it in insider.get(sym.split(".")[0], []):
-                st.error(f"⚠️ **內部人申報賣股預警｜{md_escape(load_name(sym))}（{sym}）**：{md_escape(fh.insider_text(it))}")
+        render_insider_alerts(targets + watch)
         rows, rt_map = [], mis_quotes(targets)
+        # 各股籌碼（三大法人、融資融券、2 年日 K 量比、公告新聞）平行預熱，再依原順序組表
+        prefetch([lambda s=sym: firsthand_data(s, rt_map) for sym in targets])
         for sym in targets:
             fd = firsthand_data(sym, rt_map)
             ins, vol = fd["insti"] or {}, fd["vol"]
@@ -3939,13 +4041,14 @@ def live_stamp(live: bool) -> None:
 
 
 def live_calcs(positions: dict[str, dict], rt_map: dict[str, dict]) -> dict[str, dict]:
-    """持倉損益：優先用證交所 MIS 即時成交價，查無時用 Yahoo 最新收盤。"""
-    out = {}
+    """持倉損益：優先用證交所 MIS 即時成交價，查無時用批次報價（Yahoo 近 5 日＋官方盤後）最新收盤。"""
+    out, fallback = {}, None
     for sym, p in positions.items():
         price = (rt_map.get(sym) or {}).get("price")
-        if not price:
-            snap = stock_snapshot(sym, period)
-            price = snap["close"] if snap else None
+        if not price:  # MIS 查無 → 一次批次抓全部持股的 Yahoo＋官方最新價（不逐檔請求）
+            if fallback is None:
+                fallback = batch_quotes(quote_key(positions))
+            price = (fallback.get(sym) or {}).get("close")
         if price:
             out[sym] = calc_position(sym, p["shares"], p["cost"], float(price))
     return out
@@ -3955,8 +4058,8 @@ def home_live_block(positions: dict[str, dict], watch: list[str]) -> None:
     """首頁頂部：⚡ 籌碼雷達＋💼 帳面資產總覽（即時價計算）。"""
     live = st.session_state.get("live_home", False)
     targets = list(positions) or watch
-    if targets:
-        render_home_radar(targets, watch)
+    if targets:  # 籌碼雷達按下「⚡ 載入」後才執行（Lazy Loading），預設只顯示批次即時報價
+        (render_home_radar if st.session_state.get("home_radar_on") else render_home_quotes)(targets, watch)
     calcs = live_calcs(positions, mis_quotes(list(positions)) if positions else {})
 
     cost = sum(c["total_cost"] for c in calcs.values())
@@ -4315,6 +4418,15 @@ def page_home() -> None:
     if not positions:
         return
 
+    try:
+        material, _ = load_material()
+    except Exception:  # noqa: BLE001
+        material = {}
+    # 股利（證交所 2 張表＋各持股 Yahoo）與各持股新聞同時平行預熱，下面照原順序顯示時直接命中快取
+    prefetch([load_twse_dividends, load_twse_meetings]
+             + [lambda s=sym: load_yf_dividend(s) for sym in positions]
+             + [lambda s=sym: home_news(s, load_name(s), material) for sym in positions])
+
     # 區塊二：📅 持股股息與股東會一覽表
     st.subheader("📅 持股股息與股東會")
     with st.spinner("讀取股利與股東會資料…"):
@@ -4332,10 +4444,6 @@ def page_home() -> None:
 
     # 區塊三：📢 持股公司近期重大資訊
     st.subheader("📢 持股近期重大資訊")
-    try:
-        material, _ = load_material()
-    except Exception:  # noqa: BLE001
-        material = {}
     for idx, sym in enumerate(positions):
         name = load_name(sym)
         with st.container(key=f"tw_card_news_{idx}"):

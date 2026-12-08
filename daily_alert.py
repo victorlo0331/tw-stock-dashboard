@@ -32,6 +32,8 @@ import yfinance as yf
 import cloud
 import firsthand as fh
 
+fh.ms.DEFAULT_TIMEOUT = 30  # 排程環境不需秒開：沿用較長超時，避免官方端點偶爾慢回應就漏報
+
 DEFAULT_WATCHLIST = "2330.TW,2317.TW,2454.TW,0050.TW"
 FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
 TZ = fh.TZ
