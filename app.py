@@ -409,21 +409,23 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 .st-key-tw_gauge{display:flex;align-items:center;justify-content:center}
 .st-key-tw_gauge [data-testid="stPlotlyChart"]{width:100%;display:flex;align-items:center;justify-content:center}
 
-/* ── 持倉記帳分段按鈕（綠買／紅賣／金校準）與同色送出鈕：顏色固定，不隨主題強調色 ── */
+/* ── 持倉記帳分段按鈕（買入綠／賣出紅／校準金）與同色送出鈕：零光暈霧面純色，顏色固定不隨主題 ── */
 [class*="st-key-seg_"] button{min-height:32px;font-weight:600;white-space:nowrap;
-  transition:background-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease),transform 160ms var(--tw-ease)}
-[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]{background:transparent!important;
-  border:1px solid var(--seg-line)!important;color:var(--text-primary,inherit)!important}
-[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]:hover{border-color:var(--seg)!important;
-  background:color-mix(in srgb,var(--seg) 12%,transparent)!important}
+  transition:background-color 160ms var(--tw-ease),border-color 160ms var(--tw-ease),transform 160ms var(--tw-ease)}
+:is([class*="st-key-seg_"],[class*="_submit_buy"],[class*="_submit_sell"]) button{box-shadow:none!important}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]{background-color:var(--bg-card,transparent)!important;
+  border:1px solid var(--tw-line)!important;color:var(--text-primary,inherit)!important}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]:hover{border-color:var(--tw-line-hover,var(--tw-line))!important}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"] :is(p,div){color:var(--text-primary,inherit)!important}
 [class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button{
-  background:var(--seg)!important;border:1px solid var(--seg)!important;color:#fff!important;font-weight:700;
-  box-shadow:0 0 0 1px color-mix(in srgb,var(--seg) 40%,transparent),0 4px 14px -4px color-mix(in srgb,var(--seg) 70%,transparent)!important}
-:is([class*="st-key-seg_"],[class*="_submit_buy"],[class*="_submit_sell"]) button :is(p,div){color:#fff}
-[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"] :is(p,div){color:var(--text-primary,inherit)}
-[class*="st-key-seg_buy"],[class*="_submit_buy"]{--seg:#16A34A;--seg-line:rgba(22,163,74,.55)}
-[class*="st-key-seg_sell"],[class*="_submit_sell"]{--seg:#DC2626;--seg-line:rgba(220,38,38,.55)}
-[class*="st-key-seg_cal"]{--seg:#B7791F;--seg-line:rgba(183,121,31,.6)}
+  background-color:var(--seg)!important;border:1px solid var(--seg)!important;color:#FFFFFF!important;font-weight:700}
+:is([class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button):hover{
+  background-color:var(--seg-h)!important;border-color:var(--seg-h)!important}
+:is([class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button) :is(p,div){
+  color:#FFFFFF!important}
+[class*="st-key-seg_buy"],[class*="_submit_buy"]{--seg:#1E7E48;--seg-h:#18663A}
+[class*="st-key-seg_sell"],[class*="_submit_sell"]{--seg:#B83232;--seg-h:#9B2828}
+[class*="st-key-seg_cal"]{--seg:#A26B1C;--seg-h:#875915}
 
 /* ── 新聞／重訊：來源膠囊、日期小字、標題自然換行 ── */
 .tw-src{display:inline-block;font-size:.72rem;font-weight:600;line-height:1.5;padding:0 .5rem;margin-right:.45rem;
@@ -2232,13 +2234,13 @@ def render_trade_panel(prefix: str, side: str, symbols: list[str] | None = None,
         st.checkbox("同時從可用現金扣除買入總金額（含所選券商手續費）" if buy
                     else f"將賣出淨入帳金額（已扣手續費與 {tax} 證交稅）加回可用現金", value=True, key=f"{k}_cash")
         if buy:
-            st.form_submit_button("🟢 確認買入記帳", on_click=record_trade, args=(prefix, side, sym),
+            st.form_submit_button("確認買入記帳", on_click=record_trade, args=(prefix, side, sym),
                                   type="primary", width="stretch", key=f"{k}_submit_buy")
         else:
             # 側邊欄太窄：兩顆按鈕改為上下排列，避免「一鍵填入全部股數」被裁切；個股頁維持左右並排
             b1, b2 = (st.container(), st.container()) if prefix == "sb" else st.columns([1, 1.4])
             b1.form_submit_button("一鍵填入全部股數", on_click=fill_all_shares, args=(f"{k}_n", sym), width="stretch")
-            b2.form_submit_button("🔴 確認賣出記帳", on_click=record_trade, args=(prefix, side, sym),
+            b2.form_submit_button("確認賣出記帳", on_click=record_trade, args=(prefix, side, sym),
                                   type="primary", width="stretch", key=f"{k}_submit_sell")
     st.caption(fee_rule_caption(None if buy else (TAX_ETF if tax == "0.1%" else TAX_STOCK)))
 
@@ -3213,7 +3215,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 自選股每列為「名稱 : 分析 : 刪除 ＝ 1.6 : 1 : 1」最窄間距（0.25rem）排列並整列垂直置中，卡片上下內距 8px（代號不貼底框），
     名稱與代號行高 1.35、間距 2px；目前分析中的「▶」獨立在左側，下方代號開頭與上方名稱第一個字垂直對齊；「分析」「刪除」按鈕高 28px、0.78rem；
     側邊欄所有按鈕左右內距 2px 並取消內層文字的「…」裁切，按鈕文字完整顯示。
-  - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「🔴 確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
+  - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
   - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
     （進入後右側頁面標題仍為完整名稱）；側邊欄記帳方式為「買入／賣出／校準」三顆並排按鈕。
   - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
@@ -3278,8 +3280,9 @@ USER_MANUAL: list[tuple[str, str]] = [
   國泰等「當下折抵」券商則直接以折扣後手續費計算。
 - 「💵 目前可用現金」用於可買股數、攤平試算與 AI 資金配置規劃。
 
-**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式，以三顆並排按鈕切換：**買入**（選中時整顆翡翠綠）、**賣出**（選中時整顆珊瑚紅）、**校準**（選中時琥珀金）；
-未選中的按鈕為深色底配同色細框。下方送出鈕也跟著變色：「🟢 確認買入記帳」為綠色、「🔴 確認賣出記帳」為紅色，避免記錯方向
+**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式，以三顆並排按鈕切換：**買入**（選中時霧面深翠綠 #1E7E48）、**賣出**（選中時霧面深磚紅 #B83232）、**校準**（選中時霧面琥珀金）；
+未選中的按鈕為卡片深底配中性細框；所有按鈕都是無光暈的平面純色，游標移入時只微幅變深。
+下方送出鈕也跟著變色：「確認買入記帳」為深翠綠、「確認賣出記帳」為深磚紅（白色文字），避免記錯方向
 （此處綠買紅賣是為了好分辨按鈕，與行情的紅漲綠跌無關）：
 - 🟢 **買入（加碼攤平）**：選股票、輸入買入股數與成交單價，按「確認買入記帳」。
   - 手續費依所選券商計算（整股、零股分開計算並各自套用最低手續費；次月退傭制券商以成交當下實收的牌告手續費計入）。
