@@ -338,7 +338,9 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   transition:transform 160ms var(--tw-ease),border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease)}
 [class*="st-key-tw_wl_on_"]{border-color:color-mix(in srgb,var(--tw-gold) 55%,transparent);
   box-shadow:inset 3px 0 0 var(--tw-gold),var(--tw-shadow)}
-.tw-wl{display:flex;flex-direction:column;justify-content:center;padding:1px 0}
+.tw-wl{display:flex;align-items:baseline;gap:6px;padding:1px 0}
+.tw-wl-mark{flex:none;font-style:normal;font-size:.7rem;line-height:1.35;white-space:nowrap}
+.tw-wl-txt{display:flex;flex-direction:column;min-width:0}
 .tw-wl b{display:block;font-size:.84rem;line-height:1.35}
 .tw-wl span{display:block;margin-top:2px;font-size:.72rem;line-height:1.35;opacity:.6;font-family:var(--tw-num)}
 /* 自選股卡片：上下 8px 呼吸空間，代號不貼底框；名稱與按鈕整列垂直置中 */
@@ -3141,7 +3143,7 @@ USER_MANUAL: list[tuple[str, str]] = [
     欄位標題與底部切換字級 0.78rem（約 12.5px）、內距 6px 8px，**一律單行顯示**（不換行、不出現「…」）；自選股名稱 0.84rem。
   - 🧭 功能導覽選單字級 0.90rem（約 14.5px）、內距 9px 12px，選項撐滿整列寬度。
   - 自選股每列為「名稱 : 分析 : 刪除 ＝ 1.6 : 1 : 1」最窄間距（0.25rem）排列並整列垂直置中，卡片上下內距 8px（代號不貼底框），
-    名稱與代號行高 1.35、間距 2px；「分析」「刪除」按鈕高 28px、0.78rem；
+    名稱與代號行高 1.35、間距 2px；目前分析中的「▶」獨立在左側，下方代號開頭與上方名稱第一個字垂直對齊；「分析」「刪除」按鈕高 28px、0.78rem；
     側邊欄所有按鈕左右內距 2px 並取消內層文字的「…」裁切，按鈕文字完整顯示。
   - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「🔴 確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
   - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
@@ -3542,8 +3544,9 @@ with st.sidebar:
     for i, sym in enumerate(st.session_state.watchlist):
         with st.container(key=f"tw_wl_{'on_' if sym == symbol else ''}{i}"):  # 卡片式列表；目前標的以金色邊條標示
             r1, r2, r3 = st.columns([1.6, 1.0, 1.0], gap="xxsmall", vertical_alignment="center")
-            r1.markdown(f"<div class='tw-wl'><b>{'▶ ' if sym == symbol else ''}{esc(load_name(sym))}</b>"
-                        f"<span>{esc(sym)}</span></div>", unsafe_allow_html=True)
+            mark = "<i class='tw-wl-mark'>▶</i>" if sym == symbol else ""  # 三角形獨立一欄，代號與名稱首字對齊
+            r1.markdown(f"<div class='tw-wl'>{mark}<div class='tw-wl-txt'><b>{esc(load_name(sym))}</b>"
+                        f"<span>{esc(sym)}</span></div></div>", unsafe_allow_html=True)
             r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
             r3.button("刪除", key=f"del_{sym}", on_click=remove_stock, args=(sym,), width="stretch")
 
