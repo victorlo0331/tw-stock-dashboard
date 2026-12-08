@@ -82,12 +82,15 @@ PERIODS = {"3mo": "近 3 個月", "6mo": "近 6 個月", "1y": "近 1 年"}
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
 
 # 功能導航：四個主入口＋使用手冊，以及個股深度分析工作區的子分頁
-PAGE_SCAN = "🔍 全市場 Top 10 潛力股雷達"
-PAGE_BUDGET = "💰 預算智慧選股與配置"
-PAGE_BOARD = "⭐ 我的自選股總覽看板"
-PAGE_STOCK = "📈 個股深度分析工作區"
+PAGE_SCAN = "🔍 全市場潛力股雷達"
+PAGE_BUDGET = "💰 預算智慧選股配置"
+PAGE_BOARD = "⭐ 自選股總覽看板"
+PAGE_STOCK = "📈 個股深度分析"
 PAGE_MANUAL = "📖 系統使用手冊"
-PAGE_HOME = "🏠 個人投資戰情室首頁"
+PAGE_HOME = "🏠 投資戰情室首頁"
+LEGACY_PAGES = {"🏠 個人投資戰情室首頁": PAGE_HOME, "🔍 全市場 Top 10 潛力股雷達": PAGE_SCAN,
+                "💰 預算智慧選股與配置": PAGE_BUDGET, "⭐ 我的自選股總覽看板": PAGE_BOARD,
+                "📈 個股深度分析工作區": PAGE_STOCK}
 PAGES = [PAGE_HOME, PAGE_SCAN, PAGE_BUDGET, PAGE_BOARD, PAGE_STOCK, PAGE_MANUAL]
 PAGE_PARAM = {PAGE_HOME: "home", PAGE_SCAN: "scan", PAGE_BUDGET: "plan", PAGE_BOARD: "board", PAGE_STOCK: "stock",
               PAGE_MANUAL: "manual"}
@@ -158,7 +161,7 @@ SECTOR_TOPICS = {
 }
 
 # 🗣️ 閱讀風格模式：預設白話好懂版；網址參數 lang=plain|pro 記憶選擇
-LANG_MODES = {"plain": "🌱 白話好懂版", "pro": "📊 專業術語版"}
+LANG_MODES = {"plain": "🌱 白話好懂", "pro": "📊 專業術語"}
 LANG_DEFAULT = "plain"
 AI_TONE = {
     "plain": "\n\n【語氣】請用跟 25 歲年輕上班族朋友聊天的白話口吻解說，避免艱澀術語"
@@ -329,23 +332,25 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 
 /* ── 側邊欄：維持 Streamlit 預設寬度（不加寬、不壓縮主畫面），只收斂左右留白並依比例微縮字級、完整換行 ── */
 [data-testid="stSidebarHeader"],[data-testid="stSidebarUserContent"]{padding-left:.55rem!important;padding-right:.55rem!important}
+/* 導覽選項、按鈕、折疊面板標題與底部切換：一律單行（文案已精簡到預設寬度放得下），不換行、不出現「…」 */
 [data-testid="stSidebar"] :is([data-testid="stRadioOption"] p,.stButton button p,.stFormSubmitButton button p,
-  [data-testid="stExpander"] summary p,[data-testid="stWidgetLabel"] p){font-size:.82rem!important;line-height:1.35;
-  white-space:normal!important;word-break:keep-all;overflow-wrap:anywhere;text-overflow:clip!important;overflow:visible}
-[data-testid="stSidebar"] :is(.stButton button,.stFormSubmitButton button){padding-left:.5rem;padding-right:.5rem}
+  [data-testid="stExpander"] summary p){font-size:.78rem!important;line-height:1.3;letter-spacing:-.01em;
+  white-space:nowrap!important;text-overflow:clip!important;overflow:visible}
+[data-testid="stSidebar"] :is(.stButton button,.stFormSubmitButton button,[data-testid="stExpander"] summary){padding:6px 8px}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p{font-size:.78rem!important;letter-spacing:-.01em}
 
 /* ── 側邊欄功能導覽：隱藏單選圈圈，改為緊湊導覽列（只作用於 .st-key-tw_nav） ── */
 .tw-nav-label{font-size:.75rem;font-weight:600;letter-spacing:.14em;opacity:.55;margin:.15rem 0 .4rem .2rem}
 .st-key-tw_nav [data-testid="stRadioGroup"]{gap:4px;min-height:0;align-items:stretch}
 .st-key-tw_nav [data-testid="stRadioGroup"]>*{width:100%}
-.st-key-tw_nav [data-testid="stRadioOption"]{position:relative;width:100%;box-sizing:border-box;padding:8px 12px;
+.st-key-tw_nav [data-testid="stRadioOption"]{position:relative;width:100%;box-sizing:border-box;padding:6px 8px;
   border-radius:8px;border:1px solid transparent;opacity:.72;
   transition:background-color 150ms var(--tw-ease),border-color 150ms var(--tw-ease),opacity 150ms var(--tw-ease),
     box-shadow 150ms var(--tw-ease)}
 .st-key-tw_nav [data-testid="stRadioOption"]>div>div:first-child:not([data-testid]),
 .st-key-tw_nav [data-testid="stRadioOption"] div:has(+[data-testid="stMarkdownContainer"]){display:none!important}
 .st-key-tw_nav [data-testid="stRadioOption"]>div{gap:0}
-.st-key-tw_nav [data-testid="stRadioOption"] p{font-size:.82rem;line-height:1.35;margin:0}
+.st-key-tw_nav [data-testid="stRadioOption"] p{margin:0}
 .st-key-tw_nav [data-testid="stRadioOption"][data-selected],
 .st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked){opacity:1;background-color:rgba(128,128,128,.12);
   border-color:var(--tw-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 1px 2px rgba(0,0,0,.05)}
@@ -2889,7 +2894,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
   總投入成本、目前總市值、可用現金餘額。
 - 🗣️ **閱讀風格模式**（左側工具列最下方，「🎨 介面外觀與配色」正下方）：一鍵切換
-  **🌱 白話好懂版**（預設，給 20～30 歲投資新手的生活化說法）與 **📊 專業術語版**（標準投研術語）。只改顯示文字與 AI 語氣，**所有數字與計算完全相同**。
+  **🌱 白話好懂**（白話好懂版，預設，給 20～30 歲投資新手的生活化說法）與 **📊 專業術語**（專業術語版，標準投研術語）。只改顯示文字與 AI 語氣，**所有數字與計算完全相同**。
   - 切換的標題與標籤：
 
     | 🌱 白話好懂版 | 📊 專業術語版 |
@@ -2941,8 +2946,10 @@ USER_MANUAL: list[tuple[str, str]] = [
     游標移入其他項目時背景微亮；「圖表區間」等其他選項維持原樣。
   - 使用滑鼠時，卡片在游標移入時約 0.18 秒內上浮 2px、邊框與陰影加深；手機觸控不觸發 hover。
     系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
-  - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem，導覽選單、按鈕、折疊面板標題與欄位標題
-    字級約 13px（0.82rem）、自選股名稱 0.84rem，文字過長時自動換行完整顯示，不會被截成「…」。
+  - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem。導覽選單、按鈕、折疊面板標題、
+    欄位標題與底部切換字級 0.78rem（約 12.5px）、內距 6px 8px，**一律單行顯示**（不換行、不出現「…」）；自選股名稱 0.84rem。
+  - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
+    （進入後右側頁面標題仍為完整名稱）；側邊欄記帳方式顯示為 🟢 買入／🔴 賣出／⚙️ 直接校準。
   - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
@@ -2950,8 +2957,8 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 📢 **持股近期重大資訊**：每檔最新 3 則（上市／上櫃當日官方重大訊息優先，標示「🏛️ 官方源頭公告」；
   當日沒有官方重訊時，先補近 7 天營收／法說會／除息／董事會相關公告新聞，標示「📰 近期重要公告彙整」，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
 
-1. **找標的**：左側「🧭 功能導航選單」選 **🔍 全市場 Top 10 潛力股雷達**（全市場海選技術面最強的 10 檔），
-   或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股與配置**，取得 3 套 AI 購買組合。
+1. **找標的**：左側「🧭 功能導航選單」選 **🔍 全市場潛力股雷達**（全市場海選技術面最強的 10 檔），
+   或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股配置**，取得 3 套 AI 購買組合。
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
 3. **深度分析**：在自選股清單按「分析」或看板上的「🔎 深入分析此股」，進入 **📈 個股深度分析工作區**。
 4. **看五個分頁**：
@@ -3005,7 +3012,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   國泰等「當下折抵」券商則直接以折扣後手續費計算。
 - 「💵 目前可用現金」用於可買股數、攤平試算與 AI 資金配置規劃。
 
-**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式：
+**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式（側邊欄顯示為 🟢 買入／🔴 賣出／⚙️ 直接校準）：
 - 🟢 **買入（加碼攤平）**：選股票、輸入買入股數與成交單價，按「確認買入記帳」。
   - 手續費依所選券商計算（整股、零股分開計算並各自套用最低手續費；次月退傭制券商以成交當下實收的牌告手續費計入）。
   - **新均價＝（原股數 × 原均價＋本筆成交金額＋買進手續費）÷ 新總股數**（均價含買進手續費，與券商 APP 一致）；還沒有持倉的股票會新增一筆持倉。
@@ -3301,6 +3308,8 @@ def page_manual() -> None:
 
 with st.sidebar:
     sync_watchlist_storage()
+    if st.session_state.get("nav_page") not in PAGES:  # 改名前的舊標籤（雲端更新時仍開著的分頁）→ 對應到新短標題
+        st.session_state.nav_page = LEGACY_PAGES.get(st.session_state.get("nav_page"), PAGE_HOME)
     st.markdown("<div class='tw-nav-label'>🧭 功能導航選單</div>", unsafe_allow_html=True)
     with st.container(key="tw_nav"):  # 只改造這組導覽 radio 的外觀；路由仍由 key="nav_page" 決定
         st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
@@ -3316,7 +3325,7 @@ with st.sidebar:
 
     st.divider()
     st.header("📈 個股設定")
-    st.text_input("股票代號（可自行輸入，上櫃股請用 .TWO）", key="symbol_input", on_change=go_stock_page,
+    st.text_input("股票代號（上櫃用 .TWO）", key="symbol_input", on_change=go_stock_page,
                   help="輸入代號後按 Enter，會直接進入個股深度分析工作區。")
     symbol = normalize_symbol(st.session_state.symbol_input)
     period = st.radio("圖表區間", list(PERIODS), format_func=PERIODS.get, index=1)
@@ -3345,7 +3354,7 @@ with st.sidebar:
     if st.session_state.watchlist:
         n_pos = len(st.session_state.positions)
         sb_msg = (st.session_state.get("trade_msg") or ("",))[0] == "sb"  # 剛記帳完自動展開，讓結果看得到
-        with st.expander(f"💰 編輯持倉成本（目前 {n_pos} 筆持倉）", expanded=sb_msg):
+        with st.expander(f"💰 編輯持倉成本（{n_pos} 筆）", expanded=sb_msg):
             st.session_state.setdefault("broker_sel", st.session_state.broker_code)
             st.selectbox("🏦 選擇下單券商", list(BROKERS), key="broker_sel", on_change=on_broker_change,
                          format_func=lambda c: BROKERS[c][0],
@@ -3368,7 +3377,8 @@ with st.sidebar:
                             help="用於「資金可買股數與攤平試算」與「AI 資金配置規劃」；只存在你的瀏覽器與網址中。")
             st.markdown("**📝 持倉記帳**")
             show_trade_msg("sb")
-            st.radio("記帳方式", POS_MODES, key="pos_mode", horizontal=True, label_visibility="collapsed")
+            st.radio("記帳方式", POS_MODES, key="pos_mode", horizontal=True, label_visibility="collapsed",
+                     format_func=lambda m: m.split("（")[0])  # 側邊欄只顯示短名：🟢 買入／🔴 賣出／⚙️ 直接校準
             if st.session_state.pos_mode == POS_MODES[0]:
                 render_trade_panel("sb", "buy", st.session_state.watchlist)
             elif st.session_state.pos_mode == POS_MODES[1]:
@@ -3435,7 +3445,7 @@ with st.sidebar:
             st.caption(f"文字已依背景亮度自動切換為{'淺色' if pal['dark'] else '深色'}"
                        f"（對比 {contrast(pal['bg'], pal['text']):.1f}:1）。")
     st.radio("🗣️ 閱讀風格模式", list(LANG_MODES), key="lang_mode", format_func=LANG_MODES.get, horizontal=True,
-             help="🌱 白話好懂版：生活化說法、零門檻；📊 專業術語版：標準投研術語（MDD、券資比、P/E River 等）。"
+             help="🌱 白話好懂：生活化說法、零門檻；📊 專業術語：標準投研術語（MDD、券資比、P/E River 等）。"
                   "同時切換之後產生的 AI 報告語氣；選擇記在網址中，重新整理後保留。")
 st.markdown(palette_css(ui_palette()), unsafe_allow_html=True)  # 顏色皆已通過 #RRGGBB 白名單
 
