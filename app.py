@@ -405,6 +405,10 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   .stButton button:hover,.stFormSubmitButton button:hover{
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
+/* ── 多空趨勢評分儀表板：在卡片內水平＋垂直置中 ── */
+.st-key-tw_gauge{display:flex;align-items:center;justify-content:center}
+.st-key-tw_gauge [data-testid="stPlotlyChart"]{width:100%;display:flex;align-items:center;justify-content:center}
+
 /* ── 持倉記帳分段按鈕（綠買／紅賣／金校準）與同色送出鈕：顏色固定，不隨主題強調色 ── */
 [class*="st-key-seg_"] button{min-height:32px;font-weight:600;white-space:nowrap;
   transition:background-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease),transform 160ms var(--tw-ease)}
@@ -3174,7 +3178,8 @@ USER_MANUAL: list[tuple[str, str]] = [
     游標移入時更亮並顯示底線。其他 Streamlit 徽章（如關鍵字熱度、籌碼訊號）在深色主題下也轉為深底亮字。
   - **深色主題文字亮度**：主文字為高明度柔霧白 #F1F5F9（☕ 黑金暖米為燕麥米白 #F5EFE6）；說明小字、KPI 標籤、表頭與卡片標題
     改用不透明的亮銀灰 #CBD5E1（☕ 為暖沙米 #D6CBB8），不再以半透明壓暗。深色主題下的互動表格也提高對比，格內文字更亮。
-    左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉。
+    左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉；
+    儀表板在卡片內水平與垂直置中，並與右側「評分依據＋關鍵價位」垂直置中對齊。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
     （字型由 Google Fonts 載入，載入前先以系統字型顯示）。
@@ -5589,12 +5594,13 @@ def page_stock() -> None:
             # =====================================================================
             st.subheader("🎯 量化技術面買賣點分析")
 
-            g_col, f_col = st.columns([1, 1.3])
-            with g_col:
+            g_col, f_col = st.columns([1, 1.3], vertical_alignment="center")  # 儀表板與評分依據垂直置中對齊
+            with g_col, st.container(key="tw_gauge"):
                 gauge = go.Figure(go.Indicator(
                     mode="gauge+number",
                     value=score,
                     number={"suffix": " 分"},
+                    domain={"x": [0, 1], "y": [0, 0.86]},  # 上方留給標題，半圓與分數置中
                     title={"text": f"多空趨勢評分：<b style='color:{label_color}'>{label}</b>"},
                     gauge={
                         "axis": {"range": [0, 100], "tickvals": [0, 25, 50, 75, 100]},
@@ -5608,7 +5614,7 @@ def page_stock() -> None:
                         ],
                     },
                 ))
-                gauge.update_layout(height=300, margin=dict(l=36, r=42, t=60, b=28))  # 右側多留白，100 三位數完整顯示
+                gauge.update_layout(height=300, margin=dict(l=36, r=42, t=42, b=18))  # 右側多留白，100 三位數完整顯示
                 show_chart(gauge, width="stretch")
             with f_col:
                 st.markdown("**評分依據**（基準 50 分）")
