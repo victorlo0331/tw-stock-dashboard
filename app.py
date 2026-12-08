@@ -414,20 +414,21 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 /* ── 持倉記帳分段按鈕（買入綠／賣出紅／校準金）與同色送出鈕：零光暈霧面純色，顏色固定不隨主題 ── */
 [class*="st-key-seg_"] button{min-height:32px;font-weight:600;white-space:nowrap;
   transition:background-color 160ms var(--tw-ease),border-color 160ms var(--tw-ease),transform 160ms var(--tw-ease)}
-:is([class*="st-key-seg_"],[class*="_submit_buy"],[class*="_submit_sell"]) button{box-shadow:none!important}
+:is([class*="st-key-seg_"],[class*="_submit_buy"],[class*="_submit_sell"],[class*="_submit_cal"]) button{box-shadow:none!important}
 [class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]{background-color:var(--bg-card,transparent)!important;
   border:1px solid var(--tw-line)!important;color:var(--text-primary,inherit)!important}
 [class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]:hover{border-color:var(--tw-line-hover,var(--tw-line))!important}
 [class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"] :is(p,div){color:var(--text-primary,inherit)!important}
-[class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button{
-  background-color:var(--seg)!important;border:1px solid var(--seg)!important;color:#FFFFFF!important;font-weight:700}
-:is([class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button):hover{
-  background-color:var(--seg-h)!important;border-color:var(--seg-h)!important}
-:is([class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button) :is(p,div){
+[class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button,
+[class*="_submit_cal"] button{background-color:var(--seg)!important;border:1px solid var(--seg-b,var(--seg))!important;
+  color:#FFFFFF!important;font-weight:700}
+:is([class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button,[class*="_submit_cal"] button):hover{
+  background-color:var(--seg-h)!important;border-color:var(--seg-b,var(--seg-h))!important}
+:is([class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button,[class*="_submit_cal"] button) :is(p,div){
   color:#FFFFFF!important}
 [class*="st-key-seg_buy"],[class*="_submit_buy"]{--seg:#1E7E48;--seg-h:#18663A}
 [class*="st-key-seg_sell"],[class*="_submit_sell"]{--seg:#B83232;--seg-h:#9B2828}
-[class*="st-key-seg_cal"]{--seg:#A26B1C;--seg-h:#875915}
+[class*="st-key-seg_cal"],[class*="_submit_cal"]{--seg:#334155;--seg-h:#3E4C5E;--seg-b:#475569}
 
 /* ── 新聞／重訊：來源膠囊、日期小字、標題自然換行 ── */
 .tw-src{display:inline-block;font-size:.72rem;font-weight:600;line-height:1.5;padding:0 .5rem;margin-right:.45rem;
@@ -3284,9 +3285,9 @@ USER_MANUAL: list[tuple[str, str]] = [
   國泰等「當下折抵」券商則直接以折扣後手續費計算。
 - 「💵 目前可用現金」用於可買股數、攤平試算與 AI 資金配置規劃。
 
-**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式，以三顆並排按鈕切換：**買入**（選中時霧面深翠綠 #1E7E48）、**賣出**（選中時霧面深磚紅 #B83232）、**校準**（選中時霧面琥珀金）；
+**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式，以三顆並排按鈕切換：**買入**（選中時霧面深翠綠 #1E7E48）、**賣出**（選中時霧面深磚紅 #B83232）、**校準**（選中時霧面石板灰藍 #334155）；
 未選中的按鈕為卡片深底配中性細框；所有按鈕都是無光暈的平面純色，游標移入時只微幅變深。
-下方送出鈕也跟著變色：「確認買入記帳」為深翠綠、「確認賣出記帳」為深磚紅（白色文字），避免記錯方向
+下方送出鈕也跟著變色：「確認買入記帳」為深翠綠、「確認賣出記帳」為深磚紅、校準的「確認校準持倉」為石板灰藍（皆為白色文字），避免記錯方向
 （此處綠買紅賣是為了好分辨按鈕，與行情的紅漲綠跌無關）：
 - 🟢 **買入（加碼攤平）**：選股票、輸入買入股數與成交單價，按「確認買入記帳」。
   - 手續費依所選券商計算（整股、零股分開計算並各自套用最低手續費；次月退傭制券商以成交當下實收的牌告手續費計入）。
@@ -3297,7 +3298,7 @@ USER_MANUAL: list[tuple[str, str]] = [
     **已實現淨損益＝淨入帳 − 賣出股數 × 均價**，報酬率以「賣出股數 × 均價」為分母，記帳後以提示框顯示，並另列次月預估退傭（不計入淨入帳）。
   - 剩餘股數維持原均價；全部賣出時自動移除這筆持倉（股票仍留在自選股）。
   - 勾選「將賣出淨入帳金額…加回可用現金」（預設勾選）時，淨入帳金額加回可用現金。
-- ⚙️ **直接校準（手動設定）**：直接輸入每檔的總股數與平均成本，按「💾 儲存持倉」，方便與券商對帳單對齊。
+- ⚙️ **直接校準（手動設定）**：直接輸入每檔的總股數與平均成本，按「確認校準持倉」，方便與券商對帳單對齊。
 - 防呆：股數與成交單價都必須大於 0；賣出股數不可超過目前持有股數。
 - 個股深度分析工作區的持倉看板下方也有「⚡ 快速記錄一筆買入 / 賣出」折疊區（同樣用綠色「買入」／紅色「賣出」兩顆按鈕切換），可直接替目前這檔股票記帳（成交單價預設帶入最新收盤價，可修改）。
 - 每次記帳後立即更新持倉與可用現金，並同步寫入網址參數（`pos`、`cash`）、瀏覽器備份；已用 Google 登入時同時寫入雲端，
@@ -3659,7 +3660,7 @@ with st.sidebar:
             elif st.session_state.pos_mode == POS_MODES[1]:
                 render_trade_panel("sb", "sell", st.session_state.watchlist)
             else:
-                st.caption("股數 1000 = 1 張；沒有持有就保持 0。填完按最下方「儲存持倉」。")
+                st.caption("股數 1000 = 1 張；沒有持有就保持 0。填完按最下方「確認校準持倉」。")
                 for sym in st.session_state.watchlist:  # 第一次顯示時由已存持倉帶入預設值
                     p = st.session_state.positions.get(sym, {})
                     st.session_state.setdefault(f"pos_sh_{sym}", int(p.get("shares", 0)))
@@ -3672,7 +3673,8 @@ with st.sidebar:
                         p2.number_input("買入均價（元）", key=f"pos_px_{sym}", min_value=0.0, max_value=999999.0,
                                         step=0.5, format="%.2f",
                                         help="請填券商 APP 顯示的成交均價（已含買進手續費），損益才會與 APP 一致。")
-                    st.form_submit_button("💾 儲存持倉", on_click=save_positions, type="primary", width="stretch")
+                    st.form_submit_button("確認校準持倉", on_click=save_positions, type="primary", width="stretch",
+                                          key="sb_submit_cal")
     if lvl := asset_level(period):
         st.markdown(f"<div style='font-size:13px;margin:4px 0'>📊 <b>資產水位</b><br>{lvl['text']}</div>",
                     unsafe_allow_html=True)
