@@ -157,6 +157,33 @@ SECTOR_TOPICS = {
     "Real Estate": "營建 房地產 展望",
 }
 
+# 🗣️ 閱讀風格模式：預設白話好懂版；網址參數 lang=plain|pro 記憶選擇
+LANG_MODES = {"plain": "🌱 白話好懂版", "pro": "📊 專業術語版"}
+LANG_DEFAULT = "plain"
+AI_TONE = {
+    "plain": "\n\n【語氣】請用跟 25 歲年輕上班族朋友聊天的白話口吻解說，避免艱澀術語"
+             "（非用不可時，用括號補一句白話解釋），開頭先給一句話白話結論。",
+    "pro": "\n\n【語氣】請採用資深台股投研顧問的專業報告語氣，精準使用技術面、籌碼面與估值專業指標分析。",
+}
+
+
+def init_lang_mode() -> None:
+    """第一次載入時由網址參數 lang 還原閱讀風格；無效值改用預設（白話版）。"""
+    if "lang_mode" not in st.session_state:
+        q = st.query_params.get("lang", LANG_DEFAULT)
+        st.session_state.lang_mode = q if q in LANG_MODES else LANG_DEFAULT
+
+
+def lang_mode() -> str:
+    m = st.session_state.get("lang_mode", LANG_DEFAULT)
+    return m if m in LANG_MODES else LANG_DEFAULT
+
+
+def t_label(plain_text: str, pro_text: str) -> str:
+    """雙語對照：白話好懂版回傳 plain_text，專業術語版回傳 pro_text（純字串切換，不影響任何計算）。"""
+    return pro_text if lang_mode() == "pro" else plain_text
+
+
 SYSTEM_PROMPT = (
     "你是一位嚴謹的台股研究分析師。短線判斷只根據使用者提供的新聞標題、事件日期與技術指標；"
     "產業長線評估可運用你對產業結構與供應鏈的一般知識，但要標明屬於一般性產業認知，"
@@ -1307,6 +1334,7 @@ def call_gemini_with_fallback(prompt: str, system_instruction: str | None = None
 
     models = list(dict.fromkeys([model, *FALLBACK_MODELS]))  # 去除重複、保留順序
     system = (system_instruction or SYSTEM_PROMPT) + FIRSTHAND_RULE  # 一手籌碼與重訊優先於二手新聞
+    system += AI_TONE[lang_mode()]  # 🗣️ 依左側「閱讀風格模式」切換白話／專業語氣
     tried: list[str] = []
     last_error: Exception | None = None
     for i, m in enumerate(models):
@@ -2837,6 +2865,7 @@ def render_cloud_panel() -> None:
 # 側邊欄
 # =====================================================================
 init_watchlist()
+init_lang_mode()
 cloud_restore()  # 登入者：雲端資料優先；未登入或連不上：沿用網址參數
 
 # =====================================================================
@@ -2852,6 +2881,29 @@ USER_MANUAL: list[tuple[str, str]] = [
   量比、三大法人買賣超、官方重訊則數與異動訊號（判讀方式見第 7️⃣ 節）；本次瀏覽期間保持開啟，重新整理網頁後回到秒開的報價一覽。
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
   總投入成本、目前總市值、可用現金餘額。
+- 🗣️ **閱讀風格模式**（左側工具列最下方，「🎨 介面外觀與配色」正下方）：一鍵切換
+  **🌱 白話好懂版**（預設，給 20～30 歲投資新手的生活化說法）與 **📊 專業術語版**（標準投研術語）。只改顯示文字與 AI 語氣，**所有數字與計算完全相同**。
+  - 切換的標題與標籤：
+
+    | 🌱 白話好懂版 | 📊 專業術語版 |
+    |---|---|
+    | ⏳ 時光機實戰演練（不偷看未來） | ⏳ Walk-Forward 無未來視角滾動盲測 |
+    | 🐋 大戶 vs 散戶籌碼動向 | 🐋 週集保千張大戶持股集中度 |
+    | 💹 月營收成長動能 × 🏷️ 歷史甜甜價 vs 昂貴價區間 | 💹 月營收 YoY 動能 × 🏷️ 本益比／本淨比河流圖（P/E & P/B River） |
+    | ⚡ 散戶槓桿與軋空雷達 | ⚡ 融資融券餘額與券資比動能 |
+    | 🏦 外資投信在買還是賣 | 🏦 三大法人買賣超 |
+    | 📉 史上最慘跌多少 | 📉 最大回撤（Max Drawdown, MDD） |
+    | ⚖️ 賺的時候比賠的時候多幾倍 | ⚖️ 平均賺賠比（Profit/Loss Ratio） |
+    | 🎯 交易賺錢的比例 | 勝率（Win Rate） |
+    | 演練總報酬率 | 盲測總報酬率 |
+    | 超級大戶持股比 | 千張大戶持股比 |
+    | 放空的人 ÷ 借錢買的人（券資比） | 券資比（融券÷融資） |
+    | 今天量是平常幾倍 | 量比 |
+
+  - **AI 報告語氣同步切換**：白話版請 AI 用「跟 25 歲上班族朋友聊天」的口吻、避免艱澀術語並先給一句話結論；
+    專業版請 AI 用資深台股投研顧問的報告語氣與專業指標。已產生的 AI 報告不會自動改寫，切換後重新按 AI 按鈕即可。
+  - 選擇記在網址參數 `lang`（`plain`＝白話、`pro`＝專業），重新整理或加入書籤都會保留；無效值自動回到白話版。
+  - 本手冊沿用專業術語說明各功能，括號中的對照請參考上表。
 - 🎨 **介面外觀與配色**（左側工具列最下方「🎨 介面外觀與配色」折疊區）：
   - 4 種配色：🌌 **彭博極夜黑**（預設，背景 #0B0E14、卡片 #141923、琥珀金強調色 #F59E0B）、
     🌊 **深海量化藍**（#0F172A／#1E293B／亮藍 #38BDF8）、☀️ **現代極簡亮白**（#F8FAFC／白色卡片／靛藍 #4F46E5、深灰文字 #0F172A）、
@@ -2990,7 +3042,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 🟢 **綠色虛線**：🛑 停損防守位（支撐） → 收盤跌破應嚴格出場
 - 點線則為近 20 日支撐（綠）／壓力（紅）；搭配 MA5 移動停利保護獲利。
 
-**💹 月營收動能與本益比河流圖**（第 1 分頁「📊 技術線圖」正下方）
+**💹 月營收動能與本益比河流圖**（第 1 分頁「📊 技術線圖」正下方；白話版標題為「💹 月營收成長動能 × 🏷️ 歷史甜甜價 vs 昂貴價區間」）
 - 按 **📥 載入月營收動能與 2 年本益比河流圖** 才會讀取（首次約 15～30 秒，之後快取：過去月份本益比 30 天、本月 1 小時、月營收 7 天）；
   同一檔股票在本次瀏覽中載入後，切換回來會直接顯示。ETF 沒有月營收與本益比，只顯示說明。
 - **📈 月營收年增率（YoY）雙線動能**：資料來自公開資訊觀測站每月營收彙總表（上市 sii／上櫃 otc，KY 公司自動改查國外公司表），
@@ -3009,7 +3061,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 扇形越寬代表波動越大、不確定性越高；看「觸及壓力／支撐機率」與 **VaR 95%**（最差 5% 情境）評估風險。
 - ⚠️ 模擬以歷史波動外推，無法預測黑天鵝事件，請當作機率參考而非預言。
 
-**⏳ 歷史策略回測驗證**（個股工作區第 5 個分頁）——無未來視角滾動盲測（Walk-Forward）
+**⏳ 歷史策略回測驗證**（個股工作區第 5 個分頁）——無未來視角滾動盲測（Walk-Forward；白話版標題為「⏳ 時光機實戰演練（不偷看未來）」）
 - 頂部只有三個欄位：**開始演練日期**（預設 1 年前的今天，最早 5 年前）、**結束日期**（預設今天）、
   **💵 模擬初始本金**（預設 100,000 元，每次增減 10,000 元）。系統會從開始日再往前多抓約 250 天，
   供第一次決策回顧過去 60 個交易日並計算均線；股票上市太短時會自動延後起算日並在成果卡提示。
@@ -3031,7 +3083,8 @@ USER_MANUAL: list[tuple[str, str]] = [
   可買股數含整股＋零股；**現金與持股一路延續**：換操作方式時持股不強制賣出，改由新方式的出場規則接手（停損以原進場價計算，
   多因子波段則用決策日近 20 日最低 × 0.97），上一期尚未成交的訊號作廢；最後一期可能不足 20 個交易日。
 - **💰 頂部成果卡片**：「初始本金 ➔ 最終總資金」，以及**淨損益金額**、**盲測總報酬率**、**勝率**（一輪＝買進到全數出清，扣費後獲利的比例）、
-  **最大回撤 MDD**，每項下方附同期買進持有（開始日開盤全額買進持有到底）的數字，並寫出盲測比買進持有多賺／少賺多少元、
+  **最大回撤 MDD**、**平均賺賠比**（獲利交易平均報酬率 ÷ 虧損交易平均報酬率絕對值；需同時有賺有賠的完整交易，否則顯示「—」）。
+  淨損益、總報酬率與最大回撤下方附同期買進持有（開始日開盤全額買進持有到底）的數字，勝率下方為完整交易輪數；並寫出盲測比買進持有多賺／少賺多少元、
   演練起訖日、交易日數、決策次數、換操作方式次數與券商。
 - **📈 模擬總資金（元）每日變化**：藍色實線為盲測總資金、灰色虛線為買進持有、灰色點線為初始本金。
   總資金＝現金＋持股以當日收盤價扣除賣出手續費與證交稅後的價值。
@@ -3068,8 +3121,8 @@ USER_MANUAL: list[tuple[str, str]] = [
 **⚡ 第一手異動與籌碼雷達**（個股工作區）以 4 張儀表卡呈現，頂部光條讓多空 1 秒判讀：
 - 🏦 **三大法人買賣超**：外資、投信最新一日（大字）與近 5 日累計；外資＋投信當日合計 > 0 為偏多（紅）、< 0 偏空（綠）、0 中性（金）。
 - ⚡ **即時量價**：MIS 成交價、漲跌幅膠囊、量比與今日／均量張數；🔥 爆量上漲為偏多，否則依漲跌判斷。
-- 💳 **資券槓桿**：券資比（大字）、融資／融券餘額與近 3 日增減；🔥 主力潛在軋空為偏多、⚠️ 斷頭風險為偏空，其餘中性。
-- 📦 **週集保千張大戶**：千張大戶持股比（大字）與週變化、散戶持股比；🔥 主力集中沉澱為偏多、⚠️ 大戶棄船為偏空，其餘中性。
+- 💳 **資券槓桿**（卡片標題：白話版「⚡ 散戶槓桿與軋空雷達」／專業版「⚡ 融資融券餘額與券資比動能」）：券資比（大字）、融資／融券餘額與近 3 日增減；🔥 主力潛在軋空為偏多、⚠️ 斷頭風險為偏空，其餘中性。
+- 📦 **週集保千張大戶**（卡片標題：白話版「🐋 大戶 vs 散戶籌碼動向」／專業版「🐋 週集保千張大戶持股集中度」）：千張大戶持股比（大字）與週變化、散戶持股比；🔥 主力集中沉澱為偏多、⚠️ 大戶棄船為偏空，其餘中性。
 - 任一項查無資料時，該卡顯示「—」與原因（中性金色），其餘照常顯示。官方重訊、內部人申報預警與資料來源說明列在儀表卡下方。
 
 **⚡ 第一手異動與籌碼雷達** 優先顯示：
@@ -3094,7 +3147,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 融券餘額為 0 時常見於停券期間（股東會、除權息前強制回補），此時券資比顯示 0%。
   - 首頁雷達的「異動訊號」欄也會列出 🔥 主力潛在軋空／⚠️ 融資斷頭風險；AI 分析與每日戰報同步納入融資融券資料。
 - 📦 **週集保**：**千張大戶持股比＝持股超過 1,000 張（1,000,001 股以上）的股數 ÷ 集保總股數 × 100**；
-  **散戶持股比＝10 張（10,000 股）以下的股數 ÷ 集保總股數 × 100**。個股第 1 分頁「📦 週集保千張大戶籌碼集中度」
+  **散戶持股比＝10 張（10,000 股）以下的股數 ÷ 集保總股數 × 100**。個股第 1 分頁「🐋 大戶 vs 散戶籌碼動向」（專業版「🐋 週集保千張大戶持股集中度」）
   以雙軸折線圖畫出最近 12 週走勢（左軸大戶、右軸散戶），並顯示千張大戶人數與總股東人數：
   - 🔥 **主力集中沉澱**（紅色）：千張大戶比**連續 2 週上升**且 2 週累計 **> 0.5 個百分點**，散戶比 2 週累計**下降 > 0.5 個百分點**。
   - ⚠️ **大戶棄船散戶接盤**（綠色）：千張大戶比**連續 3 週下降**且 3 週累計 **> 1.0 個百分點**，散戶比同期累計增加。
@@ -3372,6 +3425,9 @@ with st.sidebar:
             pal = ui_palette()
             st.caption(f"文字已依背景亮度自動切換為{'淺色' if pal['dark'] else '深色'}"
                        f"（對比 {contrast(pal['bg'], pal['text']):.1f}:1）。")
+    st.radio("🗣️ 閱讀風格模式", list(LANG_MODES), key="lang_mode", format_func=LANG_MODES.get, horizontal=True,
+             help="🌱 白話好懂版：生活化說法、零門檻；📊 專業術語版：標準投研術語（MDD、券資比、P/E River 等）。"
+                  "同時切換之後產生的 AI 報告語氣；選擇記在網址中，重新整理後保留。")
 st.markdown(palette_css(ui_palette()), unsafe_allow_html=True)  # 顏色皆已通過 #RRGGBB 白名單
 
 # 同步到網址參數，加入書籤即可保存自選股與目前查看的股票
@@ -3393,6 +3449,7 @@ st.query_params["budget"] = str(st.session_state.budget)
 st.query_params["s"] = symbol
 st.query_params["p"] = PAGE_PARAM[st.session_state.nav_page]
 st.query_params["ui"] = st.session_state.get("ui_theme", UI_DEFAULT)
+st.query_params["lang"] = lang_mode()
 for _k, _param in UI_PARAM.items():  # 自訂調色盤才記錄顏色（不含 #）
     _v = valid_hex(st.session_state.get(_k))
     if st.session_state.get("ui_theme") == "custom" and _v:
@@ -3584,7 +3641,8 @@ def compute_pe_pb_river(symbol: str, hist_df: pd.DataFrame) -> dict | None:
 
 def render_valuation_river(symbol: str, full: pd.DataFrame) -> None:
     """技術線圖下方：📈 月營收 YoY 雙線動能＋💹 本益比（或股價淨值比）河流圖。按鈕載入，避免每次看個股都多打數十個請求。"""
-    st.subheader("💹 月營收動能與本益比河流圖")
+    st.subheader(t_label("💹 月營收成長動能 × 🏷️ 歷史甜甜價 vs 昂貴價區間",
+                         "💹 月營收 YoY 動能 × 🏷️ 本益比／本淨比河流圖（P/E & P/B River）"))
     if symbol.split(".")[0].startswith("00"):
         st.caption("ETF 沒有月營收與本益比資料。")
         return
@@ -3696,7 +3754,7 @@ def tdcc_summary(symbol: str) -> dict | None:
 
 def render_tdcc_chart(symbol: str) -> None:
     """📦 週集保千張大戶 vs 散戶持股比雙軸走勢圖（第 1 分頁）。"""
-    st.subheader("📦 週集保千張大戶籌碼集中度")
+    st.subheader(t_label("🐋 大戶 vs 散戶籌碼動向", "🐋 週集保千張大戶持股集中度"))
     try:
         df = fetch_tdcc_distribution(symbol)
         t = fh.tdcc_signal(df)
@@ -3707,7 +3765,7 @@ def render_tdcc_chart(symbol: str) -> None:
         st.info("週集保暫無資料（此代號不在集保快照中，或快照尚未建立）。")
         return
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric(f"千張大戶持股比（{t['date']}）", f"{t['big']:.2f}%",
+    c1.metric(t_label(f"超級大戶持股比（{t['date']}）", f"千張大戶持股比（{t['date']}）"), f"{t['big']:.2f}%",
               f"{t['d_big']:+.2f} 個百分點（週）" if t["d_big"] is not None else None, delta_color="inverse")
     c2.metric("散戶（≤10 張）持股比", f"{t['retail']:.2f}%",
               f"{t['d_retail']:+.2f} 個百分點（週）" if t["d_retail"] is not None else None, delta_color="inverse")
@@ -3847,9 +3905,9 @@ def render_firsthand_radar(fd: dict) -> None:
             t = tone_of(ins["foreign_1d"] + ins["trust_1d"])
             body = (kv("外資", signed_html(ins["foreign_1d"], " 張"), f"近 {ins['days']} 日 {ins['foreign_nd']:+,} 張")
                     + kv("投信", signed_html(ins["trust_1d"], " 張"), f"近 {ins['days']} 日 {ins['trust_nd']:+,} 張"))
-            tiles.append(tile("🏦 三大法人買賣超", body, t, foot=f"資料日 {esc(ins['date'])}｜紅＝買超、綠＝賣超"))
+            tiles.append(tile(t_label("🏦 外資投信在買還是賣", "🏦 三大法人買賣超"), body, t, foot=f"資料日 {esc(ins['date'])}｜紅＝買超、綠＝賣超"))
         else:
-            tiles.append(tile("🏦 三大法人買賣超", "<div class='tw-empty'>—</div>", "flat",
+            tiles.append(tile(t_label("🏦 外資投信在買還是賣", "🏦 三大法人買賣超"), "<div class='tw-empty'>—</div>", "flat",
                               foot="查無三大法人資料（ETF 或資料尚未公布）"))
         if vol:  # ⚡ 即時量價：爆量上漲 → 偏多，否則依漲跌
             pt = tone_of(vol["pct"])
@@ -3857,7 +3915,7 @@ def render_firsthand_radar(fd: dict) -> None:
             when = f"{vol['date']} {vol['time']}".strip()
             body = (f"<div class='tw-mid tw-num {tcls(pt)}'>{vol['price']:,.2f}</div>"
                     + tw_chip(f"{arrow_of(vol['pct'])} {abs(vol['pct']):.2f}%", pt)
-                    + kv("量比", f"<b class='tw-num'>{vol['ratio']:.2f} 倍</b>",
+                    + kv(t_label("今天量是平常幾倍", "量比"), f"<b class='tw-num'>{vol['ratio']:.2f} 倍</b>",
                          f"今日 {vol['lots']:,}／5 日均 {vol['avg5_lots']:,} 張")
                     + (tw_badge("🔥 主力異常爆量進場（領先新聞訊號）", "bull") if vol["hot"] else ""))
             tiles.append(tile("⚡ 即時量價", body, t, foot=f"成交 {esc(when)}｜{esc(vol['source'])}"))
@@ -3866,7 +3924,7 @@ def render_firsthand_radar(fd: dict) -> None:
         if mg:  # 💳 資券槓桿：軋空 → 偏多、斷頭風險 → 偏空
             t = "bull" if mg["squeeze"] else "bear" if mg["margin_call"] else "flat"
             ratio = f"{fmt_num(mg['ratio'])}%" if mg["ratio"] is not None else "—"
-            body = (f"<div class='tw-mid tw-num'>{ratio}</div><div class='tw-label'>券資比（融券÷融資）</div>"
+            body = (f"<div class='tw-mid tw-num'>{ratio}</div><div class='tw-label'>{t_label('放空的人 ÷ 借錢買的人（券資比）', '券資比（融券÷融資）')}</div>"
                     + kv("融資餘額", f"<b class='tw-num'>{mg['margin']:,} 張</b>",
                          f"近 3 日 {mg['d_margin']:+,} 張" if mg["d_margin"] is not None else "")
                     + kv("融券餘額", f"<b class='tw-num'>{mg['short']:,} 張</b>",
@@ -3877,9 +3935,9 @@ def render_firsthand_radar(fd: dict) -> None:
                     + (tw_badge("⚠️ 散戶死槓套牢，斷頭多殺多風險高", "bear")
                        + "<div class='tw-note'>跌破 MA20、3 日跌幅 > 5%，融資卻連續 3 日逆勢增加</div>"
                        if mg["margin_call"] else ""))
-            tiles.append(tile("💳 資券槓桿", body, t, foot=f"資料日 {esc(mg['date'])}"))
+            tiles.append(tile(t_label("⚡ 散戶槓桿與軋空雷達", "⚡ 融資融券餘額與券資比動能"), body, t, foot=f"資料日 {esc(mg['date'])}"))
         else:
-            tiles.append(tile("💳 資券槓桿", "<div class='tw-empty'>—</div>", "flat",
+            tiles.append(tile(t_label("⚡ 散戶槓桿與軋空雷達", "⚡ 融資融券餘額與券資比動能"), "<div class='tw-empty'>—</div>", "flat",
                               foot="非信用交易標的或查無融資融券資料"))
         if td:  # 📦 週集保：主力集中 → 偏多、大戶棄船 → 偏空
             t = "bull" if td["concentrate"] else "bear" if td["abandon"] else "flat"
@@ -3890,9 +3948,9 @@ def render_firsthand_radar(fd: dict) -> None:
                          f"週 {td['d_retail']:+.2f}" if td["d_retail"] is not None else "")
                     + (tw_badge("🔥 主力集中沉澱", "bull") if td["concentrate"] else "")
                     + (tw_badge("⚠️ 大戶棄船散戶接盤", "bear") if td["abandon"] else ""))
-            tiles.append(tile("📦 週集保千張大戶", body, t, foot=f"集保 {esc(td['date'])}｜已累積 {td['weeks']} 週"))
+            tiles.append(tile(t_label("🐋 大戶 vs 散戶籌碼動向", "🐋 週集保千張大戶持股集中度"), body, t, foot=f"集保 {esc(td['date'])}｜已累積 {td['weeks']} 週"))
         else:
-            tiles.append(tile("📦 週集保千張大戶", "<div class='tw-empty'>—</div>", "flat", foot="週集保暫無資料"))
+            tiles.append(tile(t_label("🐋 大戶 vs 散戶籌碼動向", "🐋 週集保千張大戶持股集中度"), "<div class='tw-empty'>—</div>", "flat", foot="週集保暫無資料"))
         st.markdown(bento(tiles, 4, "radar"), unsafe_allow_html=True)
         if fd["material"]:
             for m in fd["material"][:5]:
@@ -4181,7 +4239,7 @@ def bt_trade_fns(symbol: str):
 
 def render_backtest(symbol: str, name: str) -> None:
     """⏳ 歷史策略回測驗證：每 20 個交易日只用「當時以前」的資料判斷市況、決定操作方式，再用之後未知的行情真實演練。"""
-    st.subheader("⏳ 歷史策略回測驗證")
+    st.subheader(t_label("⏳ 時光機實戰演練（不偷看未來）", "⏳ Walk-Forward 無未來視角滾動盲測"))
     today = pd.Timestamp.now(tz=TZ).date()
     earliest = (pd.Timestamp(today) - pd.DateOffset(years=BT_MAX_YEARS)).date()
     d1, d2, d3 = st.columns(3)
@@ -4191,7 +4249,7 @@ def render_backtest(symbol: str, name: str) -> None:
     end = d2.date_input("結束日期", value=today, min_value=earliest, max_value=today, key="bt_end")
     capital = d3.number_input("💵 模擬初始本金（元）", min_value=10_000, max_value=100_000_000, value=100_000,
                               step=10_000, format="%d", key="bt_capital_ntd")
-    st.caption(f"🔒 **無未來視角滾動盲測**：每 {bt.WF_PERIOD} 個交易日（約每月）站在當時的決策日，只看過去 "
+    st.caption(f"🔒 **{t_label('不偷看未來的時光機演練', '無未來視角滾動盲測')}**：每 {bt.WF_PERIOD} 個交易日（約每月）站在當時的決策日，只看過去 "
                f"{bt.WF_LOOKBACK} 個交易日的市況決定接下來 1 個月的操作方式（多頭趨勢 → 月線趨勢＋8% 移動停利或多因子波段、"
                "爆量起漲 → 帶量突破追擊、區間震盪 → RSI 超跌低接反彈、空頭轉弱 → 空手觀望避險），"
                "再用當時還不知道的真實行情買賣（收盤判斷、隔日開盤成交），計入所選券商手續費（含退傭）與證交稅，現金與持股一路延續。")
@@ -4226,13 +4284,22 @@ def render_backtest(symbol: str, name: str) -> None:
     gain, edge = fin - capital, fin - bh_fin
     with st.container(border=True):
         st.markdown(f"#### 💰 初始本金 {capital:,.0f} 元 ➔ 最終總資金 {fin:,.0f} 元")
-        k1, k2, k3, k4 = st.columns(4)
+        k1, k2, k3, k4, k5 = st.columns(5)
         k1.metric("淨損益金額", f"{gain:+,.0f} 元", f"買進持有 {bh_fin - capital:+,.0f} 元", delta_color="off")
-        k2.metric("盲測總報酬率", f"{r['total_return']:+.2f}%", f"買進持有 {r['bh_return']:+.2f}%", delta_color="off")
-        k3.metric("勝率", f"{r['win_rate']:.1f}%" if r["win_rate"] is not None else "—",
+        k2.metric(t_label("演練總報酬率", "盲測總報酬率"), f"{r['total_return']:+.2f}%", f"買進持有 {r['bh_return']:+.2f}%", delta_color="off")
+        k3.metric(t_label("🎯 交易賺錢的比例", "勝率（Win Rate）"), f"{r['win_rate']:.1f}%" if r["win_rate"] is not None else "—",
                   f"{r['n_trades']} 輪完整交易" + ("＋持有中" if r["open_position"] else ""), delta_color="off",
                   help="一輪完整交易＝從買進到全數出清；勝率＝扣除手續費與證交稅後獲利的比例")
-        k4.metric("最大回撤 MDD", f"{r['mdd']:.2f}%", f"買進持有 {r['bh_mdd']:.2f}%", delta_color="off")
+        k4.metric(t_label("📉 史上最慘跌多少", "📉 最大回撤（Max Drawdown, MDD）"), f"{r['mdd']:.2f}%",
+                  f"買進持有 {r['bh_mdd']:.2f}%", delta_color="off",
+                  help=t_label("從最高點的總資金一路跌到之後最低點，最多曾經少掉幾 %；越小越抗跌。",
+                               "淨值自前高回落至後續低點的最大跌幅（%），衡量策略下檔風險。"))
+        k5.metric(t_label("⚖️ 賺的時候比賠的時候多幾倍", "⚖️ 平均賺賠比（Profit/Loss Ratio）"),
+                  f"{r['payoff']:.2f} 倍" if r.get("payoff") is not None else "—",
+                  delta_color="off",
+                  help=t_label("賺錢那幾輪平均賺幾 % ÷ 賠錢那幾輪平均賠幾 %；大於 1 代表賺的時候賺得比賠的時候多。"
+                               "需同時有賺有賠的完整交易才算得出來。",
+                               "獲利交易平均報酬率 ÷ 虧損交易平均報酬率絕對值（以完整交易計）；需同時有獲利與虧損交易。"))
         st.markdown(f"與同期買進持有（最終 {bh_fin:,.0f} 元）相比，盲測"
                     f"<b style='color:{pnl_color(edge)}'>{'多賺' if edge >= 0 else '少賺'} {abs(edge):,.0f} 元</b>。"
                     f"<span style='opacity:.6;font-size:13px'>　演練期間 {r['start']:%Y-%m-%d} 至 {r['end']:%Y-%m-%d}"
