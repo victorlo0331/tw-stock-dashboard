@@ -407,7 +407,9 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 
 /* ── 多空趨勢評分儀表板：在卡片內水平＋垂直置中 ── */
 .st-key-tw_gauge{display:flex;align-items:center;justify-content:center}
-.st-key-tw_gauge [data-testid="stPlotlyChart"]{width:100%;display:flex;align-items:center;justify-content:center}
+.st-key-tw_gauge [data-testid="stPlotlyChart"]{width:100%;display:flex;align-items:center;justify-content:center;
+  border:0!important;background:transparent!important;box-shadow:none!important}
+.st-key-tw_gauge [data-testid="stPlotlyChart"]::after{display:none}  /* 不加卡片框，與右側評分依據融為一體 */
 
 /* ── 持倉記帳分段按鈕（買入綠／賣出紅／校準金）與同色送出鈕：零光暈霧面純色，顏色固定不隨主題 ── */
 [class*="st-key-seg_"] button{min-height:32px;font-weight:600;white-space:nowrap;
@@ -3180,7 +3182,9 @@ USER_MANUAL: list[tuple[str, str]] = [
     游標移入時更亮並顯示底線。其他 Streamlit 徽章（如關鍵字熱度、籌碼訊號）在深色主題下也轉為深底亮字。
   - **深色主題文字亮度**：主文字為高明度柔霧白 #F1F5F9（☕ 黑金暖米為燕麥米白 #F5EFE6）；說明小字、KPI 標籤、表頭與卡片標題
     改用不透明的亮銀灰 #CBD5E1（☕ 為暖沙米 #D6CBB8），不再以半透明壓暗。深色主題下的互動表格也提高對比，格內文字更亮。
-    左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉；
+    左側多空趨勢評分儀表板為極簡設計：單一淡色底軌＋粗進度弧（55 分以上偏多紅 #E05252、45 分以下偏空綠 #34A873、
+    中間盤整暖金 #D4A359，標題旁的狀態字同色），中央大字顯示分數、單位「分」較小的銀灰字；
+    刻度 0／25／50／75／100 為 11px 低調銀灰，四周留白加大，0 與 100 不會被切掉；儀表板無外框、背景透明；
     儀表板在卡片內水平與垂直置中，並與右側「評分依據＋關鍵價位」垂直置中對齊。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
@@ -5574,7 +5578,7 @@ def page_stock() -> None:
     global_block = global_prompt_block(global_inds, global_news, f"{g_label}：{g_query}")
 
     score, factors = score_signals(full)
-    label, label_color = score_label(score)
+    label = score_label(score)[0]
     buys, risks = trade_points(full, support, resistance)
     levels = risk_levels(full)
     holding_text = None
@@ -5599,25 +5603,31 @@ def page_stock() -> None:
 
             g_col, f_col = st.columns([1, 1.3], vertical_alignment="center")  # 儀表板與評分依據垂直置中對齊
             with g_col, st.container(key="tw_gauge"):
+                # 極簡儀表板：單一柔和底軌＋依多空變色的粗進度弧；中央分數以註解排版（數字大、單位小）
+                pal = ui_palette()
+                g_tone = "#E05252" if score >= 55 else "#34A873" if score <= 45 else "#D4A359"
+                g_muted = "#94A3B8" if pal["dark"] else "#64748B"
+                g_track = "rgba(255,255,255,0.07)" if pal["dark"] else "rgba(15,23,42,0.07)"
                 gauge = go.Figure(go.Indicator(
-                    mode="gauge+number",
+                    mode="gauge",
                     value=score,
-                    number={"suffix": " 分"},
-                    domain={"x": [0, 1], "y": [0, 0.86]},  # 上方留給標題，半圓與分數置中
-                    title={"text": f"多空趨勢評分：<b style='color:{label_color}'>{label}</b>"},
+                    domain={"x": [0, 1], "y": [0, 0.80]},  # 上方留給標題，與 50 刻度之間有呼吸空間
+                    title={"text": f"多空趨勢評分　<b style='color:{g_tone}'>{label}</b>",
+                           "font": {"size": 15, "color": pal["text"]}},
                     gauge={
-                        "axis": {"range": [0, 100], "tickvals": [0, 25, 50, 75, 100]},
-                        "bar": {"color": "#424242", "thickness": 0.25},
-                        "steps": [
-                            {"range": [0, 30], "color": "#a5d6a7"},
-                            {"range": [30, 45], "color": "#dcedc8"},
-                            {"range": [45, 55], "color": "#eeeeee"},
-                            {"range": [55, 70], "color": "#ffcdd2"},
-                            {"range": [70, 100], "color": "#ef9a9a"},
-                        ],
+                        "axis": {"range": [0, 100], "tickvals": [0, 25, 50, 75, 100], "tickwidth": 0,
+                                 "ticklen": 0, "tickfont": {"size": 11, "color": g_muted}},
+                        "bar": {"color": g_tone, "thickness": 0.72},
+                        "bgcolor": "rgba(0,0,0,0)", "borderwidth": 0,
+                        "steps": [{"range": [0, 100], "color": g_track}],
                     },
                 ))
-                gauge.update_layout(height=300, margin=dict(l=36, r=42, t=42, b=18))  # 右側多留白，100 三位數完整顯示
+                gauge.add_annotation(
+                    x=0.5, y=0.17, xref="paper", yref="paper", showarrow=False, xanchor="center", yanchor="middle",
+                    text=f"<b>{score}</b><span style='font-size:18px;color:{g_muted}'> 分</span>",
+                    font={"size": 54, "color": pal["text"], "family": "JetBrains Mono, Inter, sans-serif"})
+                gauge.update_layout(height=300, margin=dict(l=36, r=42, t=42, b=18),  # 右側多留白，100 三位數完整顯示
+                                    paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
                 show_chart(gauge, width="stretch")
             with f_col:
                 st.markdown("**評分依據**（基準 50 分）")
