@@ -1527,6 +1527,25 @@ def html_table(headers: list[str], rows: list[list[str]], right: set[int] = froz
     return f"<table class='tw-table'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+class Raw(str):
+    """已組好的安全 HTML 儲存格（只能放程式產生、已跳脫的內容）。"""
+
+
+def dict_table(rows: list[dict], right: tuple[str, ...] = ()) -> str:
+    """list[dict] → 主題化 HTML 表格（取代簡單的 st.dataframe）；一般值會跳脫，Raw 值原樣輸出。"""
+    if not rows:
+        return ""
+    cols = list(dict.fromkeys(k for r in rows for k in r))
+    idx = {i for i, c in enumerate(cols) if c in right}
+    body = [[v if isinstance(v := r.get(c, ""), Raw) else esc("" if v is None else v) for c in cols] for r in rows]
+    return html_table(cols, body, idx)
+
+
+def signed_cell(v: float, text: str) -> Raw:
+    """依正負上色（紅＝賺、綠＝賠、0 中性）的儲存格。"""
+    return Raw(f"<span class='{tcls(tone_of(v))}'>{esc(text)}</span>")
+
+
 def big_number(label: str, value: str, color: str, sub: str | None = None, large: bool = False) -> str:
     """KPI 卡：小字標籤＋大字等寬數字（sub 為次要說明，已在呼叫端確保不含使用者輸入或已跳脫）。"""
     c = "inherit" if color == NEUTRAL else color
@@ -1539,9 +1558,9 @@ def big_number(label: str, value: str, color: str, sub: str | None = None, large
 # 🎨 介面外觀與主題配色（只產生固定格式的 CSS；所有顏色先以 #RRGGBB 白名單驗證）
 # ---------------------------------------------------------------------
 UI_THEMES = {  # 代號: (選單名稱, 背景主色, 卡片底色, 強調色, 主文字色)
-    "night": ("🌌 彭博極夜黑（預設）", "#0B0E14", "#141923", "#F59E0B", "#E6E9EF"),
-    "espresso": ("☕ 黑金暖米雙拼", "#171412", "#241F1B", "#D4A359", "#EFE8DC"),
-    "ocean": ("🌊 深海量化藍（TradingView 風）", "#0F172A", "#1E293B", "#38BDF8", "#E2E8F0"),
+    "night": ("🌌 彭博極夜黑（預設）", "#0B0E14", "#141923", "#F59E0B", "#F1F5F9"),
+    "espresso": ("☕ 黑金暖米雙拼", "#171412", "#241F1B", "#D4A359", "#F5EFE6"),
+    "ocean": ("🌊 深海量化藍（TradingView 風）", "#0F172A", "#1E293B", "#38BDF8", "#F1F5F9"),
     "light": ("☀️ 現代極簡亮白（Linear Light）", "#F8FAFC", "#FFFFFF", "#4F46E5", "#0F172A"),
     "custom": ("🎨 自訂調色盤（自由選色）", None, None, None, None),
 }
@@ -1549,12 +1568,12 @@ UI_DEFAULT = "night"
 # 個別主題的額外色票（側邊欄、細邊框、次要文字、台股漲跌色）；未列出的主題沿用自動推算值
 UI_THEME_EXTRA = {
     "espresso": {"sidebar": "#1E1A17", "line": "rgba(239,232,220,.14)", "line_h": "rgba(239,232,220,.28)",
-                 "text2": "#B5A998", "up": "#E05252", "down": "#34A873"},
+                 "text2": "#D6CBB8", "up": "#E05252", "down": "#34A873"},
 }
 UI_CUSTOM_DEFAULTS = {"ui_bg": "#0B0E14", "ui_accent": "#38BDF8"}
 UI_PARAM = {"ui_bg": "ubg", "ui_accent": "uac"}
 HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}")
-TEXT_DARK, TEXT_LIGHT = "#0F172A", "#E8ECF3"
+TEXT_DARK, TEXT_LIGHT = "#0F172A", "#F1F5F9"
 
 
 def valid_hex(v) -> str | None:
@@ -1622,9 +1641,16 @@ def ui_palette() -> dict:
 # 其他深色主題：st.dataframe 是 canvas 繪製、CSS 改不到底色 → 以反相濾鏡轉為深底亮字（保留紅綠色相），工具列同步深色
 DARK_TABLE_CSS = """
 [data-testid="stDataFrame"]{border:1px solid var(--tw-line);border-radius:10px;overflow:hidden}
-[data-testid="stDataFrameResizable"]{filter:invert(.9) hue-rotate(180deg)}
+[data-testid="stDataFrameResizable"]{filter:invert(.88) hue-rotate(180deg) contrast(1.18) brightness(1.06)}
 [data-testid="stElementToolbarButtonContainer"],[data-testid="stElementToolbar"] button{
   background-color:var(--bg-card)!important;color:var(--text-primary)!important}
+"""
+# 深色主題：說明小字、KPI 標籤與表頭改用不透明的次要文字色（亮銀灰／暖沙米），不再以半透明壓暗
+DARK_TEXT_CSS = """
+.tw-label,.tw-foot,.tw-note,.tw-kpi-label,.tw-kpi-sub,.tw-sub,.tw-mini .n,.tw-kv>span:first-child,.tw-kv small,
+[data-testid="stMetricLabel"] p,.tw-table th{opacity:1!important;color:var(--text-secondary)!important}
+.tw-tile-head{opacity:1!important;color:var(--text-secondary)}
+[data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] *{opacity:1}
 """
 ESPRESSO_CSS = """
 [data-testid="stAlertContainer"]{background-color:var(--bg-card)!important;border:1px solid var(--tw-line)!important}
@@ -1634,7 +1660,7 @@ ESPRESSO_CSS = """
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]){box-shadow:inset 3px 0 0 #E0A040}
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]){box-shadow:inset 3px 0 0 #E05252}
 [data-testid="stDataFrame"],[data-testid="stTable"]{border:1px solid var(--tw-line);border-radius:10px;overflow:hidden}
-[data-testid="stDataFrameResizable"]{filter:invert(.86) hue-rotate(180deg) sepia(.22) saturate(1.1)}  /* 表格為 canvas 繪製，以濾鏡轉為暖灰深底 */
+[data-testid="stDataFrameResizable"]{filter:invert(.86) hue-rotate(180deg) sepia(.2) contrast(1.15) brightness(1.08)}  /* 表格為 canvas 繪製，以濾鏡轉為暖灰深底 */
 [data-testid="stTable"] table,[data-testid="stTable"] th,[data-testid="stTable"] td{background-color:var(--bg-card)!important;
   color:var(--text-primary)!important;border-color:var(--tw-line)!important}
 [data-baseweb="popover"],[data-baseweb="popover"] ul,[data-baseweb="menu"],[role="listbox"],[role="tooltip"],
@@ -1655,12 +1681,14 @@ def palette_css(pal: dict) -> str:
     line = ex.get("line") or ("rgba(255,255,255,.08)" if d else "rgba(15,23,42,.10)")
     line_h = ex.get("line_h") or ("rgba(255,255,255,.16)" if d else "rgba(15,23,42,.22)")
     up, down = (ex["up"], ex["down"]) if "up" in ex else ("#FF4D4F", "#00C853") if d else ("#E5383B", "#0B8A43")
-    text2 = ex.get("text2") or "color-mix(in srgb,var(--text-primary) 62%,transparent)"
+    text2 = ex.get("text2") or ("#CBD5E1" if d else "color-mix(in srgb,var(--text-primary) 62%,transparent)")  # 深色：亮銀灰
     bars = ":root{--tw-up:%s;--tw-down:%s}" % (up, down) if "up" in ex else ""  # 光條／膠囊也改用主題指定的漲跌色
     if pal["key"] == "espresso":
         bars += ESPRESSO_CSS
     elif d:
         bars += DARK_TABLE_CSS
+    if d:
+        bars += DARK_TEXT_CSS
     return f"""<style>
 :root{{--bg-main:{pal['bg']};--bg-card:{pal['card']};--bg-sidebar:{pal['sidebar']};--accent-color:{pal['accent']};
   --accent-text:{pal['accent_text']};--text-primary:{pal['text']};
@@ -3059,7 +3087,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 🎨 **介面外觀與配色**（左側工具列最下方「🎨 介面外觀與配色」折疊區）：
   - 5 種配色：🌌 **彭博極夜黑**（預設，背景 #0B0E14、卡片 #141923、琥珀金強調色 #F59E0B）、
     ☕ **黑金暖米雙拼**（護眼暖色深色主題：背景黑咖啡 #171412、側邊欄摩卡 #1E1A17、卡片深可可 #241F1B、
-    燕麥米主文字 #EFE8DC、卡其米灰次要文字 #B5A998、香檳暖金強調色 #D4A359、淡暖米細邊框；漲跌色改為沉穩紅 #E05252／沉穩綠 #34A873）、
+    燕麥米白主文字 #F5EFE6、暖沙米次要文字 #D6CBB8、香檳暖金強調色 #D4A359、淡暖米細邊框；漲跌色改為沉穩紅 #E05252／沉穩綠 #34A873）、
     🌊 **深海量化藍**（#0F172A／#1E293B／亮藍 #38BDF8）、☀️ **現代極簡亮白**（#F8FAFC／白色卡片／靛藍 #4F46E5、深灰文字 #0F172A）、
     🎨 **自訂調色盤**（自選「背景主色」與「主題強調色」，預設 #0B0E14 與 #38BDF8）。
   - 配色會套用到主畫面、側邊欄、卡片、輸入框、按鈕、折疊面板標題（展開時也維持透明底色，不會出現淺底淺字）與所有圖表底色；**強調色**用於左側導覽選中指示條、主要按鈕、選中分頁外框與目前自選股的邊條。
@@ -3076,6 +3104,11 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 個股工作區「🎯 量化技術面買賣點分析」的**評分依據**改為跟著配色的 HTML 表格（卡片底色、細邊框、次要文字色表頭），
     欄名隨閱讀風格切換（白話：看什麼／現在狀況／加減分；專業：評分因子／訊號狀態／分數貢獻），加減分靠右對齊，正分紅、負分綠、0 中性。
     表格採無外框、無垂直格線的現代設計，只保留柔和的水平分隔線（表頭線較明顯）；使用手冊等 Markdown 表格也套用同樣樣式。
+  - 「🎯 止盈 × 移動停利 × 停損」價位表、「🧮 資金可買股數與攤平試算機」的分批布局表與攤平模擬表也改為同樣的無框線 HTML 表格，
+    數字欄靠右；「若全數賣出預估淨損益」與「APP 帳面淨損益」依攤平後／賣出後的損益正負上色（紅＝賺、綠＝賠）。
+    其他表格（如首頁報價、回測明細）仍為可排序的互動表格，格線由 Streamlit 繪製。
+  - **深色主題文字亮度**：主文字為高明度柔霧白 #F1F5F9（☕ 黑金暖米為燕麥米白 #F5EFE6）；說明小字、KPI 標籤、表頭與卡片標題
+    改用不透明的亮銀灰 #CBD5E1（☕ 為暖沙米 #D6CBB8），不再以半透明壓暗。深色主題下的互動表格也提高對比，格內文字更亮。
     左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
@@ -5273,7 +5306,7 @@ def render_exit_plan(symbol: str, lv: dict, holding: dict | None) -> None:
         row = {"價位類型": label, "價位": f"{v:,.2f}", "距現價": f"{(v / price - 1) * 100:+.1f}%", "依據": basis_txt}
         if basis:
             r = exit_net(symbol, shares, avg, v)
-            row["若全數賣出預估淨損益"] = f"{r['net']:+,.0f} 元（{r['net_pct']:+.2f}%）"
+            row["若全數賣出預估淨損益"] = signed_cell(r["net"], f"{r['net']:+,.0f} 元（{r['net_pct']:+.2f}%）")
         rows.append(row)
 
     with st.container(border=True):
@@ -5285,7 +5318,7 @@ def render_exit_plan(symbol: str, lv: dict, holding: dict | None) -> None:
         rr = lv["rr"]
         k4.markdown(big_number("賺賠比（賺:賠）", f"{rr:.2f} : 1" if rr is not None else "—",
                                UP_COLOR if rr and rr >= 1.5 else "#757575"), unsafe_allow_html=True)
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.markdown(dict_table(rows, right=("價位", "距現價", "若全數賣出預估淨損益")), unsafe_allow_html=True)
         if basis:
             t1 = exit_net(symbol, shares, avg, lv["t1"])
             st.caption(f"💵 {basis}：若在第一止盈 {lv['t1']:,.2f} 元全數止盈賣出，扣除手續費與證交稅後預計可淨賺 "
@@ -5326,7 +5359,8 @@ def render_cash_calculator(symbol: str, price: float, holding: dict | None) -> N
             rows.append({"批次": f"第 {i} 批", "資金比例": f"{pct:.0%}", "預算（元）": f"{cash * pct:,.0f}",
                          "可買股數": lots_text(n) if n else "預算不足 1 股",
                          "預估金額含手續費（元）": f"{amt:,.0f}", "手續費（元）": f"{f:,}"})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.markdown(dict_table(rows, right=("資金比例", "預算（元）", "預估金額含手續費（元）", "手續費（元）")),
+                    unsafe_allow_html=True)
         st.caption("依目前價格試算；實際可依「偏多觀察點／支撐價位」分批掛單，價格越低可買股數越多。")
 
         if holding and price < holding["cost"]:
@@ -5345,11 +5379,12 @@ def render_cash_calculator(symbol: str, price: float, holding: dict | None) -> N
                     "平均成本": f"{holding['cost']:,.2f} → {new_avg:,.2f}",
                     "價差虧損幅度": f"{(price / holding['cost'] - 1) * 100:+.2f}% → {(price / new_avg - 1) * 100:+.2f}%",
                     "APP 帳面報酬率": f"{holding['net_pct']:+.2f}% → {after['net_pct']:+.2f}%",
-                    "APP 帳面淨損益（元）": f"{holding['net']:+,.0f} → {after['net']:+,.0f}",
+                    "APP 帳面淨損益（元）": signed_cell(after["net"], f"{holding['net']:+,.0f} → {after['net']:+,.0f}"),
                     "回本需反彈": f"{(after['breakeven'] / price - 1) * 100:+.2f}%",
                 })
             if rows:
-                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+                st.markdown(dict_table(rows, right=("加碼金額（含手續費）", "APP 帳面淨損益（元）", "回本需反彈")),
+                            unsafe_allow_html=True)
                 lvl = asset_level(period)
                 if lvl:
                     full_mv = (holding["shares"] + max_buy_shares(cash, price, rule)) * price
