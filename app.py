@@ -338,12 +338,19 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   white-space:nowrap!important;text-overflow:clip!important;overflow:visible}
 [data-testid="stSidebar"] :is(.stButton button,.stFormSubmitButton button,[data-testid="stExpander"] summary){padding:6px 8px}
 [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p{font-size:.78rem!important;letter-spacing:-.01em}
+/* 導覽選單恢復 0.90rem 大方字級並撐滿整列（選擇器權重高於上方單行規則） */
+[data-testid="stSidebar"] .st-key-tw_nav [data-testid="stRadioOption"] p{font-size:.9rem!important;letter-spacing:0}
+/* 自選股列的「分析／刪除」小按鈕：收斂內距，兩個字完整顯示 */
+[data-testid="stSidebar"] [class*="st-key-tw_wl_"] .stButton button{padding:2px 4px!important;min-height:28px!important;
+  min-width:0;width:100%}
+[data-testid="stSidebar"] [class*="st-key-tw_wl_"] .stButton button p{font-size:.78rem!important;letter-spacing:0}
+[data-testid="stSidebar"] [class*="st-key-tw_wl_"] [data-testid="stColumn"]{min-width:0}
 
 /* ── 側邊欄功能導覽：隱藏單選圈圈，改為緊湊導覽列（只作用於 .st-key-tw_nav） ── */
 .tw-nav-label{font-size:.75rem;font-weight:600;letter-spacing:.14em;opacity:.55;margin:.15rem 0 .4rem .2rem}
 .st-key-tw_nav [data-testid="stRadioGroup"]{gap:4px;min-height:0;align-items:stretch}
 .st-key-tw_nav [data-testid="stRadioGroup"]>*{width:100%}
-.st-key-tw_nav [data-testid="stRadioOption"]{position:relative;width:100%;box-sizing:border-box;padding:6px 8px;
+.st-key-tw_nav [data-testid="stRadioOption"]{position:relative;width:100%;box-sizing:border-box;padding:9px 12px;
   border-radius:8px;border:1px solid transparent;opacity:.72;
   transition:background-color 150ms var(--tw-ease),border-color 150ms var(--tw-ease),opacity 150ms var(--tw-ease),
     box-shadow 150ms var(--tw-ease)}
@@ -2002,7 +2009,8 @@ def render_trade_panel(prefix: str, side: str, symbols: list[str] | None = None,
             st.form_submit_button("🟢 確認買入記帳", on_click=record_trade, args=(prefix, side, sym),
                                   type="primary", width="stretch")
         else:
-            b1, b2 = st.columns([1, 1.4])
+            # 側邊欄太窄：兩顆按鈕改為上下排列，避免「一鍵填入全部股數」被裁切；個股頁維持左右並排
+            b1, b2 = (st.container(), st.container()) if prefix == "sb" else st.columns([1, 1.4])
             b1.form_submit_button("一鍵填入全部股數", on_click=fill_all_shares, args=(f"{k}_n", sym), width="stretch")
             b2.form_submit_button("🔴 確認賣出記帳", on_click=record_trade, args=(prefix, side, sym),
                                   type="primary", width="stretch")
@@ -2948,6 +2956,9 @@ USER_MANUAL: list[tuple[str, str]] = [
     系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
   - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem。導覽選單、按鈕、折疊面板標題、
     欄位標題與底部切換字級 0.78rem（約 12.5px）、內距 6px 8px，**一律單行顯示**（不換行、不出現「…」）；自選股名稱 0.84rem。
+  - 🧭 功能導覽選單字級 0.90rem（約 14.5px）、內距 9px 12px，選項撐滿整列寬度。
+  - 自選股每列為「名稱 : 分析 : 刪除 ＝ 2.2 : 1.1 : 1.1」窄間距排列，「分析」「刪除」按鈕縮小內距（2px 4px、高 28px、0.78rem），兩個字完整顯示。
+  - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「🔴 確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
   - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
     （進入後右側頁面標題仍為完整名稱）；側邊欄記帳方式顯示為 🟢 買入／🔴 賣出／⚙️ 直接校準。
   - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
@@ -3345,7 +3356,7 @@ with st.sidebar:
         st.caption("清單是空的，請在上方新增股票。")
     for i, sym in enumerate(st.session_state.watchlist):
         with st.container(key=f"tw_wl_{'on_' if sym == symbol else ''}{i}"):  # 卡片式列表；目前標的以金色邊條標示
-            r1, r2, r3 = st.columns([3, 1.4, 1.4], vertical_alignment="center")
+            r1, r2, r3 = st.columns([2.2, 1.1, 1.1], gap="small", vertical_alignment="center")
             r1.markdown(f"<div class='tw-wl'><b>{'▶ ' if sym == symbol else ''}{esc(load_name(sym))}</b>"
                         f"<span>{esc(sym)}</span></div>", unsafe_allow_html=True)
             r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
