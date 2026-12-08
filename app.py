@@ -338,7 +338,15 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   transition:transform 160ms var(--tw-ease),border-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease)}
 [class*="st-key-tw_wl_on_"]{border-color:color-mix(in srgb,var(--tw-gold) 55%,transparent);
   box-shadow:inset 3px 0 0 var(--tw-gold),var(--tw-shadow)}
-.tw-wl b{display:block;font-size:.84rem;line-height:1.25}.tw-wl span{font-size:.72rem;opacity:.6;font-family:var(--tw-num)}
+.tw-wl{display:flex;flex-direction:column;justify-content:center;padding:1px 0}
+.tw-wl b{display:block;font-size:.84rem;line-height:1.35}
+.tw-wl span{display:block;margin-top:2px;font-size:.72rem;line-height:1.35;opacity:.6;font-family:var(--tw-num)}
+/* 自選股卡片：上下 8px 呼吸空間，代號不貼底框；名稱與按鈕整列垂直置中 */
+[class*="st-key-tw_wl_"]{padding-top:8px!important;padding-bottom:8px!important}
+[class*="st-key-tw_wl_"] [data-testid="stHorizontalBlock"]{align-items:center!important}
+[class*="st-key-tw_wl_"] [data-testid="stColumn"]{align-self:center}
+[class*="st-key-tw_wl_"] [data-testid="stMarkdownContainer"],[class*="st-key-tw_wl_"] [data-testid="stMarkdownContainer"] p{
+  margin:0!important}
 
 /* ── 側邊欄：維持 Streamlit 預設寬度（不加寬、不壓縮主畫面），只收斂左右留白並依比例微縮字級、完整換行 ── */
 [data-testid="stSidebarHeader"],[data-testid="stSidebarUserContent"]{padding-left:.55rem!important;padding-right:.55rem!important}
@@ -3056,7 +3064,8 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem。導覽選單、按鈕、折疊面板標題、
     欄位標題與底部切換字級 0.78rem（約 12.5px）、內距 6px 8px，**一律單行顯示**（不換行、不出現「…」）；自選股名稱 0.84rem。
   - 🧭 功能導覽選單字級 0.90rem（約 14.5px）、內距 9px 12px，選項撐滿整列寬度。
-  - 自選股每列為「名稱 : 分析 : 刪除 ＝ 1.6 : 1 : 1」最窄間距（0.25rem）排列，「分析」「刪除」按鈕高 28px、0.78rem；
+  - 自選股每列為「名稱 : 分析 : 刪除 ＝ 1.6 : 1 : 1」最窄間距（0.25rem）排列並整列垂直置中，卡片上下內距 8px（代號不貼底框），
+    名稱與代號行高 1.35、間距 2px；「分析」「刪除」按鈕高 28px、0.78rem；
     側邊欄所有按鈕左右內距 2px 並取消內層文字的「…」裁切，按鈕文字完整顯示。
   - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「🔴 確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
   - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
