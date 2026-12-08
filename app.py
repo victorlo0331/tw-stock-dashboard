@@ -1504,11 +1504,17 @@ def big_number(label: str, value: str, color: str, sub: str | None = None, large
 # ---------------------------------------------------------------------
 UI_THEMES = {  # 代號: (選單名稱, 背景主色, 卡片底色, 強調色, 主文字色)
     "night": ("🌌 彭博極夜黑（預設）", "#0B0E14", "#141923", "#F59E0B", "#E6E9EF"),
+    "espresso": ("☕ 黑金暖米雙拼", "#171412", "#241F1B", "#D4A359", "#EFE8DC"),
     "ocean": ("🌊 深海量化藍（TradingView 風）", "#0F172A", "#1E293B", "#38BDF8", "#E2E8F0"),
     "light": ("☀️ 現代極簡亮白（Linear Light）", "#F8FAFC", "#FFFFFF", "#4F46E5", "#0F172A"),
     "custom": ("🎨 自訂調色盤（自由選色）", None, None, None, None),
 }
 UI_DEFAULT = "night"
+# 個別主題的額外色票（側邊欄、細邊框、次要文字、台股漲跌色）；未列出的主題沿用自動推算值
+UI_THEME_EXTRA = {
+    "espresso": {"sidebar": "#1E1A17", "line": "rgba(239,232,220,.14)", "line_h": "rgba(239,232,220,.28)",
+                 "text2": "#B5A998", "up": "#E05252", "down": "#34A873"},
+}
 UI_CUSTOM_DEFAULTS = {"ui_bg": "#0B0E14", "ui_accent": "#38BDF8"}
 UI_PARAM = {"ui_bg": "ubg", "ui_accent": "uac"}
 HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}")
@@ -1569,25 +1575,55 @@ def ui_palette() -> dict:
     else:
         _, bg, card, accent, text = UI_THEMES[key]
         dark = luminance(bg) < 0.4
-    sidebar = mix(bg, card, 0.55) if dark else mix(bg, TEXT_DARK, 0.03)
+    extra = UI_THEME_EXTRA.get(key, {})
+    sidebar = extra.get("sidebar") or (mix(bg, card, 0.55) if dark else mix(bg, TEXT_DARK, 0.03))
     accent_text = "#0B0E14" if contrast(accent, "#0B0E14") >= contrast(accent, "#FFFFFF") else "#FFFFFF"
     return {"key": key, "bg": bg, "card": card, "sidebar": sidebar, "accent": accent, "accent_text": accent_text,
-            "text": text, "dark": dark}
+            "text": text, "dark": dark, "extra": extra}
+
+
+# ☕ 黑金暖米雙拼專屬：提示框、表格、下拉彈窗等 Streamlit 內建淺色元件一律改為深可可暖灰底＋燕麥米字（固定字串）
+ESPRESSO_CSS = """
+[data-testid="stAlertContainer"]{background-color:var(--bg-card)!important;border:1px solid var(--tw-line)!important}
+[data-testid="stAlertContainer"] *{color:var(--text-primary)!important}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]){box-shadow:inset 3px 0 0 #D4A359}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]){box-shadow:inset 3px 0 0 #34A873}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]){box-shadow:inset 3px 0 0 #E0A040}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]){box-shadow:inset 3px 0 0 #E05252}
+[data-testid="stDataFrame"],[data-testid="stTable"]{border:1px solid var(--tw-line);border-radius:10px;overflow:hidden}
+[data-testid="stDataFrameResizable"]{filter:invert(.86) hue-rotate(180deg) sepia(.22) saturate(1.1)}  /* 表格為 canvas 繪製，以濾鏡轉為暖灰深底 */
+[data-testid="stTable"] table,[data-testid="stTable"] th,[data-testid="stTable"] td{background-color:var(--bg-card)!important;
+  color:var(--text-primary)!important;border-color:var(--tw-line)!important}
+[data-baseweb="popover"],[data-baseweb="popover"] ul,[data-baseweb="menu"],[role="listbox"],[role="tooltip"],
+[data-testid="stTooltipContent"]{background-color:var(--bg-card)!important;color:var(--text-primary)!important}
+[data-testid="stCode"] pre,code{background-color:color-mix(in srgb,var(--bg-card) 80%,#000)!important}
+[data-testid="stMarkdownContainer"] a{color:#E3B873!important;text-decoration-color:rgba(227,184,115,.45)!important}
+[data-testid="stRadioOption"]:has(input:checked)>div>div:first-child:not([data-testid]){
+  background-color:var(--accent-color)!important;border-color:var(--accent-color)!important}
+span.stMarkdownBadge{filter:invert(.88) hue-rotate(180deg) sepia(.15)}  /* 徽章為淺色行內樣式：反相成深底亮字並保留色相 */
+[data-testid="stElementToolbarButtonContainer"],[data-testid="stElementToolbar"] button{
+  background-color:var(--bg-card)!important;color:var(--text-primary)!important}
+"""
 
 
 def palette_css(pal: dict) -> str:
     """把配色寫成 CSS 變數並覆寫 Streamlit 主畫面、側邊欄、輸入元件與按鈕；台股紅漲綠跌色不受配色影響。"""
-    d = pal["dark"]
-    line = "rgba(255,255,255,.08)" if d else "rgba(15,23,42,.10)"
-    line_h = "rgba(255,255,255,.16)" if d else "rgba(15,23,42,.22)"
-    up, down = ("#FF4D4F", "#00C853") if d else ("#E5383B", "#0B8A43")
+    d, ex = pal["dark"], pal.get("extra") or {}
+    line = ex.get("line") or ("rgba(255,255,255,.08)" if d else "rgba(15,23,42,.10)")
+    line_h = ex.get("line_h") or ("rgba(255,255,255,.16)" if d else "rgba(15,23,42,.22)")
+    up, down = (ex["up"], ex["down"]) if "up" in ex else ("#FF4D4F", "#00C853") if d else ("#E5383B", "#0B8A43")
+    text2 = ex.get("text2") or "color-mix(in srgb,var(--text-primary) 62%,transparent)"
+    bars = ":root{--tw-up:%s;--tw-down:%s}" % (up, down) if "up" in ex else ""  # 光條／膠囊也改用主題指定的漲跌色
+    if pal["key"] == "espresso":
+        bars += ESPRESSO_CSS
     return f"""<style>
 :root{{--bg-main:{pal['bg']};--bg-card:{pal['card']};--bg-sidebar:{pal['sidebar']};--accent-color:{pal['accent']};
   --accent-text:{pal['accent_text']};--text-primary:{pal['text']};
   --tw-surface:var(--bg-card);--tw-surface-hover:color-mix(in srgb,var(--bg-card) 93%,var(--text-primary));
   --tw-line:{line};--tw-line-hover:{line_h};--tw-up-text:{up};--tw-down-text:{down};
   --tw-pill:{'rgba(255,255,255,.10)' if d else '#FFFFFF'};--tw-track:{'rgba(255,255,255,.05)' if d else 'rgba(15,23,42,.05)'};
-  --tw-gold-text:{'#F5B700' if d else '#B07D00'};color-scheme:{'dark' if d else 'light'}}}
+  --tw-gold-text:{'#F5B700' if d else '#B07D00'};--text-secondary:{text2};color-scheme:{'dark' if d else 'light'}}}
+{bars}
 .stApp,[data-testid="stAppViewContainer"],[data-testid="stHeader"],[data-testid="stBottomBlockContainer"]{{
   background-color:var(--bg-main)!important}}
 [data-testid="stSidebar"],[data-testid="stSidebarContent"]{{background-color:var(--bg-sidebar)!important}}
@@ -1595,7 +1631,7 @@ def palette_css(pal: dict) -> str:
   [data-testid="stMetricValue"],[data-testid="stRadioOption"],[data-testid="stCheckbox"],[data-testid="stTab"],
   [data-testid="stExpander"] summary,h1,h2,h3,h4,h5,h6):not([data-testid^="stAlert"] *){{color:var(--text-primary)}}
 [data-testid="stApp"] [data-testid="stCaptionContainer"]:not([data-testid^="stAlert"] *){{
-  color:color-mix(in srgb,var(--text-primary) 62%,transparent)}}
+  color:var(--text-secondary)}}
 [data-testid="stApp"] .tw-up{{color:var(--tw-up-text)}}[data-testid="stApp"] .tw-down{{color:var(--tw-down-text)}}
 [data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],[data-baseweb="select"]>div,
 [data-testid="stNumberInputContainer"],[data-testid="stExpander"] details{{background-color:var(--bg-card)!important;
@@ -2975,7 +3011,9 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 選擇記在網址參數 `lang`（`plain`＝白話、`pro`＝專業），重新整理或加入書籤都會保留；無效值自動回到白話版。
   - 本手冊沿用專業術語說明各功能，括號中的對照請參考上表。
 - 🎨 **介面外觀與配色**（左側工具列最下方「🎨 介面外觀與配色」折疊區）：
-  - 4 種配色：🌌 **彭博極夜黑**（預設，背景 #0B0E14、卡片 #141923、琥珀金強調色 #F59E0B）、
+  - 5 種配色：🌌 **彭博極夜黑**（預設，背景 #0B0E14、卡片 #141923、琥珀金強調色 #F59E0B）、
+    ☕ **黑金暖米雙拼**（護眼暖色深色主題：背景黑咖啡 #171412、側邊欄摩卡 #1E1A17、卡片深可可 #241F1B、
+    燕麥米主文字 #EFE8DC、卡其米灰次要文字 #B5A998、香檳暖金強調色 #D4A359、淡暖米細邊框；漲跌色改為沉穩紅 #E05252／沉穩綠 #34A873）、
     🌊 **深海量化藍**（#0F172A／#1E293B／亮藍 #38BDF8）、☀️ **現代極簡亮白**（#F8FAFC／白色卡片／靛藍 #4F46E5、深灰文字 #0F172A）、
     🎨 **自訂調色盤**（自選「背景主色」與「主題強調色」，預設 #0B0E14 與 #38BDF8）。
   - 配色會套用到主畫面、側邊欄、卡片、輸入框、按鈕、折疊面板標題（展開時也維持透明底色，不會出現淺底淺字）與所有圖表底色；**強調色**用於左側導覽選中指示條、主要按鈕、選中分頁外框與目前自選股的邊條。
@@ -2983,7 +3021,10 @@ USER_MANUAL: list[tuple[str, str]] = [
   - **台股紅漲綠跌不受配色影響**：上漲／獲利一律紅色、下跌／虧損一律綠色（深色配色用亮紅 #FF4D4F／亮綠 #00C853，亮白配色用較深的紅綠以維持可讀性）；
     多空狀態光條的金色（中性）也固定不變。
   - 選擇記在網址參數 `ui`（自訂時另有 `ubg`、`uac`，不含 #），重新整理或加入書籤都會保留；網址中的顏色只接受 6 碼色碼，其他值自動改回預設。
-  - 表格（`st.dataframe`）與提示框（成功／警告／錯誤）的底色由 Streamlit 內建主題決定，不隨配色變化，但文字一律清楚可讀；
+  - ☕ 黑金暖米雙拼另外把 Streamlit 內建的淺色元件全部轉為深可可暖灰底＋燕麥米字：表格（以濾鏡轉成暖灰深底）、
+    提示框（左側色條區分資訊金／成功綠／警告橘／錯誤紅）、徽章、下拉選單彈窗、表格工具列；連結改為香檳金色，選中的單選圈圈改為強調色。
+    此主題的多空光條與漲跌膠囊使用沉穩紅綠；K 線等 Plotly 圖表的紅綠線色不變。
+  - 其他配色的表格（`st.dataframe`）與提示框（成功／警告／錯誤）的底色由 Streamlit 內建主題決定，不隨配色變化，但文字一律清楚可讀；
     想讓表格也變深色或淺色，可在右上角「⋮ → Settings」選擇 Dark／Light。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
