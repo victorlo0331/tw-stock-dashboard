@@ -340,11 +340,15 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p{font-size:.78rem!important;letter-spacing:-.01em}
 /* 導覽選單恢復 0.90rem 大方字級並撐滿整列（選擇器權重高於上方單行規則） */
 [data-testid="stSidebar"] .st-key-tw_nav [data-testid="stRadioOption"] p{font-size:.9rem!important;letter-spacing:0}
-/* 自選股列的「分析／刪除」小按鈕：收斂內距，兩個字完整顯示 */
-[data-testid="stSidebar"] [class*="st-key-tw_wl_"] .stButton button{padding:2px 4px!important;min-height:28px!important;
-  min-width:0;width:100%}
+/* 側邊欄按鈕：穿透 button > div > p 每一層，拔除內層的 ellipsis 裁切與多餘左右內距 */
+[data-testid="stSidebar"] button,[data-testid="stSidebar"] button div,[data-testid="stSidebar"] button p{
+  padding-left:2px!important;padding-right:2px!important;min-width:0!important;text-overflow:clip!important;
+  overflow:visible!important;white-space:nowrap!important}
+/* 自選股列的「分析／刪除」小按鈕 */
+[data-testid="stSidebar"] [class*="st-key-tw_wl_"] .stButton button{min-height:28px!important;width:100%;
+  padding-top:2px!important;padding-bottom:2px!important}
 [data-testid="stSidebar"] [class*="st-key-tw_wl_"] .stButton button p{font-size:.78rem!important;letter-spacing:0}
-[data-testid="stSidebar"] [class*="st-key-tw_wl_"] [data-testid="stColumn"]{min-width:0}
+[data-testid="stSidebar"] [class*="st-key-tw_wl_"] [data-testid="stColumn"]{min-width:0!important}
 
 /* ── 側邊欄功能導覽：隱藏單選圈圈，改為緊湊導覽列（只作用於 .st-key-tw_nav） ── */
 .tw-nav-label{font-size:.75rem;font-weight:600;letter-spacing:.14em;opacity:.55;margin:.15rem 0 .4rem .2rem}
@@ -1562,6 +1566,8 @@ def palette_css(pal: dict) -> str:
 [data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],[data-baseweb="select"]>div,
 [data-testid="stNumberInputContainer"],[data-testid="stExpander"] details{{background-color:var(--bg-card)!important;
   border-color:var(--tw-line)!important}}
+[data-testid="stExpander"] summary{{background-color:transparent!important}}
+[data-testid="stExpander"] summary:hover{{background-color:color-mix(in srgb,var(--text-primary) 8%,transparent)!important}}
 [data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] div,
 [data-testid="stNumberInput"] input{{color:var(--text-primary)!important;-webkit-text-fill-color:var(--text-primary)}}
 [data-testid="stTextInputRootElement"],[data-testid="stTextAreaRootElement"],[data-testid="stSelectbox"] [data-baseweb="select"] div,
@@ -2928,7 +2934,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 4 種配色：🌌 **彭博極夜黑**（預設，背景 #0B0E14、卡片 #141923、琥珀金強調色 #F59E0B）、
     🌊 **深海量化藍**（#0F172A／#1E293B／亮藍 #38BDF8）、☀️ **現代極簡亮白**（#F8FAFC／白色卡片／靛藍 #4F46E5、深灰文字 #0F172A）、
     🎨 **自訂調色盤**（自選「背景主色」與「主題強調色」，預設 #0B0E14 與 #38BDF8）。
-  - 配色會套用到主畫面、側邊欄、卡片、輸入框、按鈕與所有圖表底色；**強調色**用於左側導覽選中指示條、主要按鈕、選中分頁外框與目前自選股的邊條。
+  - 配色會套用到主畫面、側邊欄、卡片、輸入框、按鈕、折疊面板標題（展開時也維持透明底色，不會出現淺底淺字）與所有圖表底色；**強調色**用於左側導覽選中指示條、主要按鈕、選中分頁外框與目前自選股的邊條。
   - 自訂背景時，系統依 WCAG 亮度公式自動選擇深色或淺色主文字（取對比較高者，並顯示對比值），不會出現白底白字；卡片與側邊欄顏色由背景自動推算。
   - **台股紅漲綠跌不受配色影響**：上漲／獲利一律紅色、下跌／虧損一律綠色（深色配色用亮紅 #FF4D4F／亮綠 #00C853，亮白配色用較深的紅綠以維持可讀性）；
     多空狀態光條的金色（中性）也固定不變。
@@ -2957,7 +2963,8 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 左側工具列維持 Streamlit 預設寬度（不加寬、不壓縮右邊工作區）；左右內距收斂為 0.55rem。導覽選單、按鈕、折疊面板標題、
     欄位標題與底部切換字級 0.78rem（約 12.5px）、內距 6px 8px，**一律單行顯示**（不換行、不出現「…」）；自選股名稱 0.84rem。
   - 🧭 功能導覽選單字級 0.90rem（約 14.5px）、內距 9px 12px，選項撐滿整列寬度。
-  - 自選股每列為「名稱 : 分析 : 刪除 ＝ 2.2 : 1.1 : 1.1」窄間距排列，「分析」「刪除」按鈕縮小內距（2px 4px、高 28px、0.78rem），兩個字完整顯示。
+  - 自選股每列為「名稱 : 分析 : 刪除 ＝ 1.6 : 1 : 1」最窄間距（0.25rem）排列，「分析」「刪除」按鈕高 28px、0.78rem；
+    側邊欄所有按鈕左右內距 2px 並取消內層文字的「…」裁切，按鈕文字完整顯示。
   - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「🔴 確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
   - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
     （進入後右側頁面標題仍為完整名稱）；側邊欄記帳方式顯示為 🟢 買入／🔴 賣出／⚙️ 直接校準。
@@ -3356,7 +3363,7 @@ with st.sidebar:
         st.caption("清單是空的，請在上方新增股票。")
     for i, sym in enumerate(st.session_state.watchlist):
         with st.container(key=f"tw_wl_{'on_' if sym == symbol else ''}{i}"):  # 卡片式列表；目前標的以金色邊條標示
-            r1, r2, r3 = st.columns([2.2, 1.1, 1.1], gap="small", vertical_alignment="center")
+            r1, r2, r3 = st.columns([1.6, 1.0, 1.0], gap="xxsmall", vertical_alignment="center")
             r1.markdown(f"<div class='tw-wl'><b>{'▶ ' if sym == symbol else ''}{esc(load_name(sym))}</b>"
                         f"<span>{esc(sym)}</span></div>", unsafe_allow_html=True)
             r2.button("分析", key=f"view_{sym}", on_click=view_stock, args=(sym,), width="stretch")
