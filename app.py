@@ -3283,6 +3283,15 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
+- 📰 **今日持股與自選股情報總結**（「📅 持股股息與股東會」下方）：彙整持股＋自選股（依序最多 12 檔；沒有持股時只看自選股，
+  需按「📰 載入自選股今日情報」才載入，維持首頁秒開）近 48 小時的官方重大訊息、近期公告新聞與 Google News 新聞，
+  每檔取最新 6 則、全部新到舊排序後最多列 15 則。每則左側有股票膠囊（如「華通 2313」）與來源膠囊（🏛️ 官方源頭公告／📰 公告新聞），
+  標題可點開原文、過長自然換行，右側為發布時間與來源。各股新聞以平行執行緒同時讀取（每個請求 4 秒超時、新聞約 15 分鐘快取）。
+  - **✨ 一鍵 AI 總結今日持股情報**：按下才呼叫 Gemini（沿用全站的模型自動備援），依上述清單與你的持股均價、最新價，
+    整理成「📌 今日持股關鍵大事懶人包（最多 3 條）／⚖️ 對你目前持倉的實質影響（偏利多／偏利空／短期雜音）／👀 接下來看盤觀察重點」，
+    語氣依左側閱讀風格（🌱 白話／📊 專業）切換。結果保存在這次瀏覽中：同一天、持倉與閱讀風格不變時，切換頁面回來不用重按。
+  - 沒有填 Gemini API Key、清單為空或 AI 呼叫失敗時，改顯示**本地規則摘要**：列出最多 3 則重點（官方重訊優先）、
+    每檔相關消息則數與相對均價的漲跌%，不判斷利多利空。
 - 📢 **持股近期重大資訊**：每檔最新 3 則（上市／上櫃當日官方重大訊息優先，標示「🏛️ 官方源頭公告」；
   當日沒有官方重訊時，先補近 7 天營收／法說會／除息／董事會相關公告新聞，標示「📰 公告新聞」膠囊，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
 
@@ -4830,13 +4839,150 @@ def home_news(symbol: str, name: str, material: dict[str, list[dict]], limit: in
     return out
 
 
+DIGEST_HOURS, DIGEST_MAX_STOCKS, DIGEST_MAX_ITEMS = 48, 12, 15
+DIGEST_SYSTEM = """你是台股持股情報整理助理。只能根據使用者提供的新聞／重訊清單與持倉資料整理，不可捏造清單以外的事件或數字。
+請用 Markdown 輸出以下三段（標題照抄），全文精簡：
+### 📌 今日持股關鍵大事懶人包
+最多 3 條，每條一句話講完今天發生什麼事，開頭標註股票名稱。
+### ⚖️ 對你目前持倉的實質影響
+逐檔（只寫有相關新聞的股票）標註「偏利多／偏利空／短期雜音」其一，並結合持股均價與目前價格給出客觀提醒；沒有持倉的自選股註明「尚未持有」。
+### 👀 接下來看盤觀察重點
+2～4 條具體可觀察的事項（例如公告後的量價反應、法說會日期、營收公布）。
+最後一行加上：「以上為新聞整理，不構成投資建議。」"""
+
+
+def digest_items(symbols: list[str], material: dict[str, list[dict]]) -> list[dict]:
+    """彙整各股近 DIGEST_HOURS 小時的官方重訊與新聞（沿用 home_news 的快取與去重），新到舊排序。"""
+    syms = list(dict.fromkeys(symbols))[:DIGEST_MAX_STOCKS]
+    prefetch([lambda s=sym: home_news(s, load_name(s), material, limit=6) for sym in syms])  # 平行預熱（各請求 4 秒超時）
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=DIGEST_HOURS)
+    out = []
+    for sym in syms:
+        name = load_name(sym)
+        for n in home_news(sym, name, material, limit=6):
+            pub = n.get("published")
+            if pub is None and not n.get("official"):
+                continue
+            if pub is not None and pub < cutoff:
+                continue
+            out.append({**n, "sym": sym, "name": name})
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    out.sort(key=lambda x: x["published"] or oldest, reverse=True)
+    return out[:DIGEST_MAX_ITEMS]
+
+
+def digest_holdings(symbols: list[str]) -> list[dict]:
+    """持倉均價 vs 最新價（批次報價，與首頁報價一覽共用快取）。"""
+    q = batch_quotes(quote_key(symbols))
+    rows = []
+    for sym in symbols:
+        p = st.session_state.positions.get(sym) or {}
+        price = (q.get(sym) or {}).get("close")
+        shares, cost = int(p.get("shares") or 0), float(p.get("cost") or 0)
+        rows.append({"sym": sym, "name": load_name(sym), "shares": shares, "cost": cost, "price": price,
+                     "pct": (price / cost - 1) * 100 if price and shares and cost else None})
+    return rows
+
+
+def digest_prompt(items: list[dict], holds: list[dict]) -> str:
+    lines = ["【持倉與自選股】"]
+    for h in holds:
+        if h["shares"]:
+            lines.append(f"- {h['name']}（{h['sym']}）持有 {h['shares']:,} 股、均價 {h['cost']:,.2f} 元、最新價 "
+                         + (f"{h['price']:,.2f} 元（相對均價 {h['pct']:+.2f}%）" if h["pct"] is not None else "暫無"))
+        else:
+            lines.append(f"- {h['name']}（{h['sym']}）尚未持有" + (f"，最新價 {h['price']:,.2f} 元" if h["price"] else ""))
+    lines.append(f"\n【近 {DIGEST_HOURS} 小時新聞與官方重訊（新到舊）】")
+    for n in items:
+        tag = "官方重訊" if n.get("official") else "公告新聞" if n.get("filing") else n.get("source", "新聞")
+        when = f"{n['published']:%m/%d %H:%M}" if n.get("published") else "今日"
+        lines.append(f"- [{n['name']}] {when}｜{tag}｜{n['title']}")
+    return "\n".join(lines)
+
+
+def digest_local(items: list[dict], holds: list[dict]) -> str:
+    """沒有 AI 金鑰或 AI 失敗時的本地規則摘要：只做整理與數字，不判斷利多利空。"""
+    top = sorted(items, key=lambda n: not n.get("official"))[:3]
+    out = ["### 📌 今日持股關鍵大事懶人包"]
+    out += [f"- **{md_html(n['name'])}**：{md_html(n['title'])}" for n in top] or ["- 近期沒有抓到相關新聞或重訊。"]
+    out.append("### ⚖️ 對你目前持倉的實質影響")
+    count = {}
+    for n in items:
+        count[n["sym"]] = count.get(n["sym"], 0) + 1
+    related = [h for h in holds if count.get(h["sym"])]
+    for h in related:
+        pos = (f"持有 {h['shares']:,} 股、均價 {h['cost']:,.2f}，目前相對均價 {h['pct']:+.2f}%" if h["pct"] is not None
+               else "尚未持有" if not h["shares"] else "暫無最新價")
+        out.append(f"- **{md_html(h['name'])}**：{count[h['sym']]} 則相關消息；{pos}。")
+    if not related:
+        out.append("- 今天沒有與持股相關的消息。")
+    out += ["### 👀 接下來看盤觀察重點",
+            "- 有官方重訊的股票，留意公告後的量能（量比）與股價反應。",
+            "- 到「⚡ 第一手異動與籌碼雷達」確認法人買賣超是否與新聞方向一致。",
+            "（本地規則摘要：只整理清單與數字，不判斷利多利空；填入 Gemini API Key 可產生 AI 總結。）"]
+    return "\n".join(out)
+
+
+def render_home_digest(symbols: list[str], material: dict[str, list[dict]], title: bool = True) -> None:
+    """🏠 首頁：📰 今日持股與自選股情報總結（新聞清單＋按需 AI 總結）。"""
+    if title:
+        st.subheader("📰 今日持股與自選股情報總結")
+    items = digest_items(symbols, material)
+    holds = digest_holdings(list(dict.fromkeys(symbols))[:DIGEST_MAX_STOCKS])
+    today = pd.Timestamp.now(tz=TZ).strftime("%Y-%m-%d")
+    pos_key = tuple((h["sym"], h["shares"], h["cost"]) for h in holds)
+    ai_key = (today, pos_key, lang_mode())  # 同一天、同持倉、同閱讀風格：切換頁面不用重按
+    if st.button("✨ 一鍵 AI 總結今日持股情報", type="primary", key="btn_home_digest", width="stretch"):
+        text, how = None, "local"
+        if api_key and items:
+            with st.spinner("AI 整理今日持股情報中，約需 10–40 秒…"):
+                try:
+                    text, how = call_gemini_with_fallback(digest_prompt(items, holds), DIGEST_SYSTEM, temperature=0.3), "ai"
+                except Exception as e:  # noqa: BLE001
+                    st.warning(f"AI 總結失敗，改用本地規則摘要：{str(e)[:200]}")
+        st.session_state["home_digest"] = {"key": ai_key, "how": how,
+                                           "text": text or digest_local(items, holds)}
+    res = st.session_state.get("home_digest")
+    if res and res["key"] == ai_key:
+        with st.container(border=True):
+            st.markdown(res["text"].replace("$", r"\$"))
+            if res["how"] == "local":
+                st.caption("ℹ️ 以本地規則整理（未呼叫 AI）。")
+    if not items:
+        st.caption(f"近 {DIGEST_HOURS} 小時沒有抓到這些股票的新聞或官方重訊。")
+    for n in items:
+        chip = f"<span class='tw-src'>{esc(n['name'])} {esc(n['sym'].split('.')[0])}</span>"
+        if n.get("official"):
+            chip += src_chip("official")
+        elif n.get("filing"):
+            chip += src_chip("filing")
+        title = md_html(n["title"])
+        title = f"[{title}]({n['link']})" if n.get("link") else title
+        when = fmt_time(n["published"]) if n.get("published") else "今日"
+        src = "" if n.get("official") else f"｜{md_html(n['source'])}"
+        st.markdown(f"- {chip}{title} <span class='tw-news-meta'>{when}{src}</span>", unsafe_allow_html=True)
+    st.caption(f"每檔取最新 6 則（官方重訊優先），只列近 {DIGEST_HOURS} 小時內、最多 {DIGEST_MAX_ITEMS} 則；"
+               f"最多彙整 {DIGEST_MAX_STOCKS} 檔，新聞約 15 分鐘更新。")
+
+
 def page_home() -> None:
     st.title("🏠 個人投資戰情室")
     positions = {s: p for s, p in st.session_state.positions.items() if p.get("shares", 0) > 0}
     watch = st.session_state.watchlist
     live = live_toggle("live_home")
     run_live(home_live_block, live, positions, list(watch))
-    if not positions:
+    if not positions:  # 沒有持股：情報總結改看自選股，按下才載入（維持首頁秒開）
+        if watch:
+            st.subheader("📰 今日持股與自選股情報總結")
+            if st.session_state.get("home_digest_on"):
+                try:
+                    material = load_material()[0]
+                except Exception:  # noqa: BLE001
+                    material = {}
+                render_home_digest(list(watch), material, title=False)
+            else:
+                st.button("📰 載入自選股今日情報", key="home_digest_load", width="stretch",
+                          on_click=lambda: st.session_state.update(home_digest_on=True))
         return
 
     try:
@@ -4846,7 +4992,9 @@ def page_home() -> None:
     # 股利（證交所 2 張表＋各持股 Yahoo）與各持股新聞同時平行預熱，下面照原順序顯示時直接命中快取
     prefetch([load_twse_dividends, load_twse_meetings]
              + [lambda s=sym: load_yf_dividend(s) for sym in positions]
-             + [lambda s=sym: home_news(s, load_name(s), material) for sym in positions])
+             + [lambda s=sym: home_news(s, load_name(s), material) for sym in positions]
+             + [lambda s=sym: home_news(s, load_name(s), material, limit=6)  # 📰 情報總結（持股＋自選股）
+                for sym in list(dict.fromkeys([*positions, *watch]))[:DIGEST_MAX_STOCKS]])
 
     # 區塊二：📅 持股股息與股東會一覽表
     st.subheader("📅 持股股息與股東會")
@@ -4859,6 +5007,8 @@ def page_home() -> None:
     st.markdown(dict_table(rows), unsafe_allow_html=True)
     st.caption("每股現金股利取證交所最新一期分派（上櫃股改用 Yahoo）；除息日、發放日來自 Yahoo Finance。"
                + (f" ⚠️ {'、'.join(errors)} 暫時無法讀取。" if errors else ""))
+
+    render_home_digest([*positions, *watch], material)  # 📰 今日持股與自選股情報總結
 
     # 區塊三：📢 持股公司近期重大資訊
     st.subheader("📢 持股近期重大資訊")
