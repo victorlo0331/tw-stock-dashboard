@@ -404,12 +404,19 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
 /* ── 主題化 HTML 表格（取代 canvas 表格，跟著配色變數） ── */
-.tw-table{width:100%;border-collapse:separate;border-spacing:0;font-size:.86rem;border:1px solid var(--tw-line);
-  border-radius:10px;overflow:hidden;background-color:var(--bg-card,var(--tw-surface));margin:.25rem 0 .75rem}
+/* 現代無框線表格：移除外框與所有垂直格線，只留柔和水平分隔線（也套用到 Markdown 表格，例如使用手冊） */
+.tw-table{width:100%;border-collapse:collapse;border-spacing:0;font-size:.86rem;border:0!important;
+  background:transparent;margin:.25rem 0 .75rem}
 .tw-table th{text-align:left;font-weight:600;font-size:.76rem;letter-spacing:.03em;padding:.5rem .75rem;
-  color:var(--text-secondary,inherit);background:color-mix(in srgb,var(--text-primary,#888) 5%,transparent);
-  border-bottom:1px solid var(--tw-line)}
-.tw-table td{padding:.48rem .75rem;border-bottom:1px solid var(--tw-line);color:var(--text-primary,inherit);line-height:1.4}
+  color:var(--text-secondary,inherit);background:transparent;border-bottom:1px solid var(--tw-head-line,rgba(128,128,128,.28))}
+.tw-table td{padding:.5rem .75rem;border-bottom:1px solid var(--tw-row-line,rgba(128,128,128,.12));
+  color:var(--text-primary,inherit);line-height:1.4}
+.tw-table :is(th,td),[data-testid="stMarkdownContainer"] table :is(th,td){border-left:none!important;border-right:none!important;
+  border-top:none!important}
+[data-testid="stMarkdownContainer"] table{border:0!important;border-collapse:collapse}
+[data-testid="stMarkdownContainer"] table th{border-bottom:1px solid var(--tw-head-line,rgba(128,128,128,.28))!important;
+  background:transparent!important}
+[data-testid="stMarkdownContainer"] table td{border-bottom:1px solid var(--tw-row-line,rgba(128,128,128,.12))!important}
 .tw-table tr:last-child td{border-bottom:0}
 .tw-table .r{text-align:right;font-family:var(--tw-num);font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
 @media (hover:hover) and (pointer:fine){.tw-table tbody tr{transition:background-color 160ms var(--tw-ease)}
@@ -1660,7 +1667,8 @@ def palette_css(pal: dict) -> str:
   --tw-surface:var(--bg-card);--tw-surface-hover:color-mix(in srgb,var(--bg-card) 93%,var(--text-primary));
   --tw-line:{line};--tw-line-hover:{line_h};--tw-up-text:{up};--tw-down-text:{down};
   --tw-pill:{'rgba(255,255,255,.10)' if d else '#FFFFFF'};--tw-track:{'rgba(255,255,255,.05)' if d else 'rgba(15,23,42,.05)'};
-  --tw-gold-text:{'#F5B700' if d else '#B07D00'};--text-secondary:{text2};color-scheme:{'dark' if d else 'light'}}}
+  --tw-gold-text:{'#F5B700' if d else '#B07D00'};--text-secondary:{text2};--tw-row-line:{'rgba(255,255,255,.06)' if d else 'rgba(15,23,42,.07)'};
+  --tw-head-line:{'rgba(255,255,255,.14)' if d else 'rgba(15,23,42,.16)'};color-scheme:{'dark' if d else 'light'}}}
 {bars}
 .stApp,[data-testid="stAppViewContainer"],[data-testid="stHeader"],[data-testid="stBottomBlockContainer"]{{
   background-color:var(--bg-main)!important}}
@@ -3067,6 +3075,7 @@ USER_MANUAL: list[tuple[str, str]] = [
     提示框（成功／警告／錯誤）在這些配色下仍由 Streamlit 內建主題決定底色，但文字一律清楚可讀。
   - 個股工作區「🎯 量化技術面買賣點分析」的**評分依據**改為跟著配色的 HTML 表格（卡片底色、細邊框、次要文字色表頭），
     欄名隨閱讀風格切換（白話：看什麼／現在狀況／加減分；專業：評分因子／訊號狀態／分數貢獻），加減分靠右對齊，正分紅、負分綠、0 中性。
+    表格採無外框、無垂直格線的現代設計，只保留柔和的水平分隔線（表頭線較明顯）；使用手冊等 Markdown 表格也套用同樣樣式。
     左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉。
 - 🎨 **版面（金融級設計系統）**：
   - **字型**：英數字用 Inter、中文用 Noto Sans TC；股價、漲跌幅、損益與張數等數字一律用 JetBrains Mono 等寬數字，上下位數對齊
@@ -5497,7 +5506,7 @@ def page_stock() -> None:
                         ],
                     },
                 ))
-                gauge.update_layout(height=300, margin=dict(l=28, r=28, t=60, b=28))  # 留白讓 0／100 刻度不被切
+                gauge.update_layout(height=300, margin=dict(l=36, r=42, t=60, b=28))  # 右側多留白，100 三位數完整顯示
                 show_chart(gauge, width="stretch")
             with f_col:
                 st.markdown("**評分依據**（基準 50 分）")
