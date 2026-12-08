@@ -456,9 +456,11 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 /* 現代無框線表格：移除外框與所有垂直格線，只留柔和水平分隔線（也套用到 Markdown 表格，例如使用手冊） */
 .tw-table{width:100%;border-collapse:collapse;border-spacing:0;font-size:.86rem;border:0!important;
   background:transparent;margin:.25rem 0 .75rem}
-.tw-table th{text-align:left;font-weight:600;font-size:.76rem;letter-spacing:.03em;padding:.5rem .75rem;
+.tw-table-wrap{overflow-x:auto;margin:.25rem 0 .75rem}
+.tw-table-wrap .tw-table{margin:0}
+.tw-table th{text-align:left;font-weight:600;font-size:.76rem;letter-spacing:.03em;padding:10px 12px;white-space:nowrap;
   color:var(--text-secondary,inherit);background:transparent;border-bottom:1px solid var(--tw-head-line,rgba(128,128,128,.28))}
-.tw-table td{padding:.5rem .75rem;border-bottom:1px solid var(--tw-row-line,rgba(128,128,128,.12));
+.tw-table td{padding:10px 12px;border-bottom:1px solid var(--tw-row-line,rgba(128,128,128,.12));
   color:var(--text-primary,inherit);line-height:1.4}
 .tw-table :is(th,td),[data-testid="stMarkdownContainer"] table :is(th,td){border-left:none!important;border-right:none!important;
   border-top:none!important}
@@ -1587,7 +1589,8 @@ def html_table(headers: list[str], rows: list[list[str]], right: set[int] = froz
     head = "".join(f"<th class='{'r' if i in right else ''}'>{esc(h)}</th>" for i, h in enumerate(headers))
     body = "".join("<tr>" + "".join(f"<td class='{'r' if i in right else ''}'>{c}</td>" for i, c in enumerate(r)) + "</tr>"
                    for r in rows)
-    return f"<table class='tw-table'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+    return (f"<div class='tw-table-wrap'><table class='tw-table'><thead><tr>{head}</tr></thead>"
+            f"<tbody>{body}</tbody></table></div>")  # 欄位多時可左右捲動，不擠壞版面
 
 
 class Raw(str):
@@ -1602,6 +1605,17 @@ def dict_table(rows: list[dict], right: tuple[str, ...] = ()) -> str:
     idx = {i for i, c in enumerate(cols) if c in right}
     body = [[v if isinstance(v := r.get(c, ""), Raw) else esc("" if v is None else v) for c in cols] for r in rows]
     return html_table(cols, body, idx)
+
+
+def num_cell(v, fmt: str, signed: bool = False):
+    """數字儲存格：空值顯示「—」；signed=True 時依正負上色（紅＝正、綠＝負）。"""
+    try:
+        if v is None or pd.isna(v):
+            return "—"
+    except (TypeError, ValueError):
+        return "—"
+    text = fmt.format(v)
+    return signed_cell(v, text) if signed else text
 
 
 def signed_cell(v: float, text: str) -> Raw:
@@ -1712,8 +1726,11 @@ DARK_TABLE_CSS = """
 """
 # 深色主題：說明小字、KPI 標籤與表頭改用不透明的次要文字色（亮銀灰／暖沙米），不再以半透明壓暗
 DARK_TEXT_CSS = """
+.tw-table th{color:var(--tw-th)!important;font-weight:600}
+.tw-table td{color:var(--tw-td)}
+.tw-table .tw-up{color:#F87171!important}.tw-table .tw-down{color:#4ADE80!important}
 .tw-label,.tw-foot,.tw-note,.tw-kpi-label,.tw-kpi-sub,.tw-sub,.tw-mini .n,.tw-kv>span:first-child,.tw-kv small,
-[data-testid="stMetricLabel"] p,.tw-table th{opacity:1!important;color:var(--text-secondary)!important}
+[data-testid="stMetricLabel"] p{opacity:1!important;color:var(--text-secondary)!important}
 .tw-tile-head{opacity:1!important;color:var(--text-secondary)}
 [data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] *{opacity:1}
 [data-testid="stApp"] :is(a,a:visited){color:var(--tw-link)!important;text-decoration-color:color-mix(in srgb,var(--tw-link) 40%,transparent)!important;
@@ -1755,7 +1772,9 @@ def palette_css(pal: dict) -> str:
     elif d:
         bars += DARK_TABLE_CSS
     if d:
-        bars += DARK_TEXT_CSS + ":root{--tw-link:%s}" % ("#FBBF24" if pal["key"] == "espresso" else "#60A5FA")
+        warm = pal["key"] == "espresso"
+        bars += DARK_TEXT_CSS + ":root{--tw-link:%s;--tw-th:%s;--tw-td:%s}" % (
+            "#FBBF24" if warm else "#60A5FA", "#EAE2D3" if warm else "#E2E8F0", "#F5EFE6" if warm else "#F8FAFC")
     return f"""<style>
 :root{{--bg-main:{pal['bg']};--bg-card:{pal['card']};--bg-sidebar:{pal['sidebar']};--accent-color:{pal['accent']};
   --accent-text:{pal['accent_text']};--text-primary:{pal['text']};
@@ -3146,6 +3165,9 @@ USER_MANUAL: list[tuple[str, str]] = [
   （最新交易日以官方盤後為準），不會一檔一檔請求。
 - 按 **⚡ 載入三大法人／融資融券／集保籌碼雷達** 後，同一位置改為完整的 **⚡ 第一手異動與籌碼雷達**：
   量比、三大法人買賣超、官方重訊則數與異動訊號（判讀方式見第 7️⃣ 節）；本次瀏覽期間保持開啟，重新整理網頁後回到秒開的報價一覽。
+- 報價一覽與籌碼雷達皆為無框線表格：數字欄（表頭與數值一起）靠右切齊、股票與文字欄靠左，儲存格左右留白 12px；欄位太多時可左右捲動。
+  深色主題下表頭為亮銀 #E2E8F0（☕ 為暖米白 #EAE2D3）、內文為霧白 #F8FAFC（☕ 為 #F5EFE6），表格內的漲跌紅綠調亮為 #F87171／#4ADE80。
+  籌碼雷達下方說明：白話版只顯示一行重點（紅＝法人買超、綠＝賣超；量比大於 1.8 且上漲＝主力放量進場），專業版保留完整資料來源與規則。
 - 💼 **帳面資產總覽**：預估淨損益（放在最前並以最大字級顯示，下方附報酬率；依所選券商預扣賣出手續費與證交稅，賺紅賠綠）、
   總投入成本、目前總市值、可用現金餘額。
 - 🗣️ **閱讀風格模式**（左側工具列最下方，「🎨 介面外觀與配色」正下方）：一鍵切換
@@ -4317,16 +4339,13 @@ def render_home_quotes(targets: list[str], watch: list[str]) -> None:
                 price, prev, src = q.get("close"), q.get("prev"), "Yahoo／官方盤後"
             rows.append({
                 "股票": f"{load_name(sym)}({sym.split('.')[0]})",
-                "即時價": round(price, 2) if price else None,
-                "漲跌%": round((price / prev - 1) * 100, 2) if price and prev else None,
-                "今日張數": rt.get("lots"),
+                "即時價": num_cell(price or None, "{:,.2f}"),
+                "漲跌%": num_cell((price / prev - 1) * 100 if price and prev else None, "{:+.2f}%", signed=True),
+                "今日張數": num_cell(rt.get("lots"), "{:,.0f}"),
                 "報價來源": src if price else "—",
             })
-        if rows:
-            tbl = pd.DataFrame(rows)
-            st.dataframe(tbl.style.map(tw_signed_color, subset=["漲跌%"])
-                         .format({"即時價": "{:,.2f}", "漲跌%": "{:+.2f}%", "今日張數": "{:,.0f}"}, na_rep="—"),
-                         hide_index=True, width="stretch")
+        if rows:  # 主題化 HTML 表格：數字欄表頭與數值一起靠右切齊
+            st.markdown(dict_table(rows, right=("即時價", "漲跌%", "今日張數")), unsafe_allow_html=True)
         st.button("⚡ 載入三大法人／融資融券／集保籌碼雷達", key="home_radar_load", width="stretch",
                   on_click=lambda: st.session_state.update(home_radar_on=True),
                   help="籌碼資料需要多次讀取官方日報，為了讓首頁秒開改為按下才載入；本次瀏覽期間會保持開啟。")
@@ -4359,26 +4378,26 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 signal.append("⚠️ 大戶棄船")
             rows.append({
                 "股票": f"{load_name(sym)}({sym.split('.')[0]})",
-                "外資(1日,張)": ins.get("foreign_1d"), "投信(1日,張)": ins.get("trust_1d"),
-                f"外資(近{INSTI_DAYS}日,張)": ins.get("foreign_nd"), f"投信(近{INSTI_DAYS}日,張)": ins.get("trust_nd"),
-                "即時價": round(vol["price"], 2) if vol else None,
-                "漲跌%": round(vol["pct"], 2) if vol else None,
-                "今日張數": vol["lots"] if vol else None,
-                "量比(今日÷5日均)": round(vol["ratio"], 2) if vol else None,
+                "外資(1日,張)": num_cell(ins.get("foreign_1d"), "{:+,.0f}", signed=True),
+                "投信(1日,張)": num_cell(ins.get("trust_1d"), "{:+,.0f}", signed=True),
+                f"外資(近{INSTI_DAYS}日,張)": num_cell(ins.get("foreign_nd"), "{:+,.0f}", signed=True),
+                f"投信(近{INSTI_DAYS}日,張)": num_cell(ins.get("trust_nd"), "{:+,.0f}", signed=True),
+                "即時價": num_cell(vol["price"] if vol else None, "{:,.2f}"),
+                "漲跌%": num_cell(vol["pct"] if vol else None, "{:+.2f}%", signed=True),
+                "今日張數": num_cell(vol["lots"] if vol else None, "{:,.0f}"),
+                "量比(今日÷5日均)": num_cell(vol["ratio"] if vol else None, "{:.2f}"),
                 "🏛️官方重訊": len(fd["material"]),
                 "異動訊號": "、".join(signal) or "—",
             })
-        if rows:
-            tbl = pd.DataFrame(rows)
-            signed = [c for c in tbl.columns if c.startswith(("外資", "投信", "漲跌"))]
-            fmt = {c: "{:+,.0f}" for c in signed if c != "漲跌%"}
-            fmt.update({"漲跌%": "{:+.2f}%", "即時價": "{:,.2f}", "今日張數": "{:,.0f}", "量比(今日÷5日均)": "{:.2f}"})
-            st.dataframe(tbl.style.map(tw_signed_color, subset=signed).format(fmt, na_rep="—"),
-                         hide_index=True, width="stretch")
-        st.caption(f"即時價與今日張數來自證交所 MIS 零延遲報價（15 秒快取，查無時改用 Yahoo）。"
-                   f"量比 > {fh.HOT_RATIO} 且上漲 → 🔥 主力異常爆量進場（領先新聞訊號）。三大法人為盤後資料，"
-                   "上櫃股只有最新一日；融資融券訊號（🔥 主力潛在軋空／⚠️ 融資斷頭風險）規則同個股雷達；"
-                   "官方重訊標題列於下方「📢 持股近期重大資訊」。")
+        if rows:  # 主題化 HTML 表格：數字欄（表頭＋數值）靠右、股票與異動訊號靠左
+            st.markdown(dict_table(rows, right=tuple(k for k in rows[0] if k not in ("股票", "異動訊號"))),
+                        unsafe_allow_html=True)
+        st.caption(t_label(
+            f"💡 紅字代表法人買超、綠字代表賣超；量比大於 {fh.HOT_RATIO} 且上漲代表主力放量進場。",
+            f"即時價與今日張數來自證交所 MIS 零延遲報價（15 秒快取，查無時改用 Yahoo）。"
+            f"量比 > {fh.HOT_RATIO} 且上漲 → 🔥 主力異常爆量進場（領先新聞訊號）。三大法人為盤後資料，"
+            "上櫃股只有最新一日；融資融券訊號（🔥 主力潛在軋空／⚠️ 融資斷頭風險）規則同個股雷達；"
+            "官方重訊標題列於下方「📢 持股近期重大資訊」。"))
 
 
 FIRSTHAND_RULE = """
