@@ -405,6 +405,22 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   .stButton button:hover,.stFormSubmitButton button:hover{
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
+/* ── 持倉記帳分段按鈕（綠買／紅賣／金校準）與同色送出鈕：顏色固定，不隨主題強調色 ── */
+[class*="st-key-seg_"] button{min-height:32px;font-weight:600;white-space:nowrap;
+  transition:background-color 160ms var(--tw-ease),box-shadow 160ms var(--tw-ease),transform 160ms var(--tw-ease)}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]{background:transparent!important;
+  border:1px solid var(--seg-line)!important;color:var(--text-primary,inherit)!important}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"]:hover{border-color:var(--seg)!important;
+  background:color-mix(in srgb,var(--seg) 12%,transparent)!important}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-primary"],[class*="_submit_buy"] button,[class*="_submit_sell"] button{
+  background:var(--seg)!important;border:1px solid var(--seg)!important;color:#fff!important;font-weight:700;
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--seg) 40%,transparent),0 4px 14px -4px color-mix(in srgb,var(--seg) 70%,transparent)!important}
+:is([class*="st-key-seg_"],[class*="_submit_buy"],[class*="_submit_sell"]) button :is(p,div){color:#fff}
+[class*="st-key-seg_"] button[data-testid="stBaseButton-secondary"] :is(p,div){color:var(--text-primary,inherit)}
+[class*="st-key-seg_buy"],[class*="_submit_buy"]{--seg:#16A34A;--seg-line:rgba(22,163,74,.55)}
+[class*="st-key-seg_sell"],[class*="_submit_sell"]{--seg:#DC2626;--seg-line:rgba(220,38,38,.55)}
+[class*="st-key-seg_cal"]{--seg:#B7791F;--seg-line:rgba(183,121,31,.6)}
+
 /* ── 新聞／重訊：來源膠囊、日期小字、標題自然換行 ── */
 .tw-src{display:inline-block;font-size:.72rem;font-weight:600;line-height:1.5;padding:0 .5rem;margin-right:.45rem;
   border-radius:999px;white-space:nowrap;vertical-align:1px;color:var(--text-secondary,inherit);
@@ -2096,6 +2112,23 @@ def remove_stock(symbol: str) -> None:
 
 
 POS_MODES = ["🟢 買入（加碼攤平）", "🔴 賣出（減碼／清倉）", "⚙️ 直接校準（手動設定）"]
+SEG_TONES = (("買入", "buy"), ("賣出", "sell"), ("校準", "cal"))  # 分段按鈕：短名＋顏色類別（綠買／紅賣／金校準）
+
+
+def _set_mode(key: str, value: str) -> None:
+    st.session_state[key] = value
+
+
+def mode_switch(key: str, modes: list[str], prefix: str) -> str:
+    """取代 st.radio 的彩色分段按鈕；選中者為 primary（買入綠、賣出紅、校準琥珀金）。回傳目前模式。"""
+    cur = st.session_state.get(key)
+    if cur not in modes:
+        cur = st.session_state[key] = modes[0]
+    cols = st.columns(len(modes), gap="xxsmall")
+    for col, m, (label, tone) in zip(cols, modes, SEG_TONES):
+        col.button(label, key=f"seg_{tone}_{prefix}", type="primary" if m == cur else "secondary",
+                   width="stretch", on_click=_set_mode, args=(key, m))
+    return cur
 
 
 def trade_msg(prefix: str, kind: str, text: str) -> None:
@@ -2196,13 +2229,13 @@ def render_trade_panel(prefix: str, side: str, symbols: list[str] | None = None,
                     else f"將賣出淨入帳金額（已扣手續費與 {tax} 證交稅）加回可用現金", value=True, key=f"{k}_cash")
         if buy:
             st.form_submit_button("🟢 確認買入記帳", on_click=record_trade, args=(prefix, side, sym),
-                                  type="primary", width="stretch")
+                                  type="primary", width="stretch", key=f"{k}_submit_buy")
         else:
             # 側邊欄太窄：兩顆按鈕改為上下排列，避免「一鍵填入全部股數」被裁切；個股頁維持左右並排
             b1, b2 = (st.container(), st.container()) if prefix == "sb" else st.columns([1, 1.4])
             b1.form_submit_button("一鍵填入全部股數", on_click=fill_all_shares, args=(f"{k}_n", sym), width="stretch")
             b2.form_submit_button("🔴 確認賣出記帳", on_click=record_trade, args=(prefix, side, sym),
-                                  type="primary", width="stretch")
+                                  type="primary", width="stretch", key=f"{k}_submit_sell")
     st.caption(fee_rule_caption(None if buy else (TAX_ETF if tax == "0.1%" else TAX_STOCK)))
 
 
@@ -2219,7 +2252,7 @@ def render_quick_trade(symbol: str, price: float) -> None:
     has_msg = (st.session_state.get("trade_msg") or ("",))[0] == prefix
     with st.expander("⚡ 快速記錄一筆買入 / 賣出", expanded=has_msg):
         show_trade_msg(prefix)
-        side = st.radio("記帳動作", POS_MODES[:2], key="sp_side", horizontal=True, label_visibility="collapsed")
+        side = mode_switch("sp_side", POS_MODES[:2], "sp")
         render_trade_panel(prefix, "buy" if side == POS_MODES[0] else "sell", fixed=symbol, price_hint=price)
 
 
@@ -3177,7 +3210,7 @@ USER_MANUAL: list[tuple[str, str]] = [
     側邊欄所有按鈕左右內距 2px 並取消內層文字的「…」裁切，按鈕文字完整顯示。
   - 側邊欄「🔴 賣出」記帳的「一鍵填入全部股數」與「🔴 確認賣出記帳」改為上下排列（個股頁快速記帳仍左右並排）。
   - 導覽選單使用短標題：🏠 投資戰情室首頁、🔍 全市場潛力股雷達、💰 預算智慧選股配置、⭐ 自選股總覽看板、📈 個股深度分析、📖 系統使用手冊
-    （進入後右側頁面標題仍為完整名稱）；側邊欄記帳方式顯示為 🟢 買入／🔴 賣出／⚙️ 直接校準。
+    （進入後右側頁面標題仍為完整名稱）；側邊欄記帳方式為「買入／賣出／校準」三顆並排按鈕。
   - 手機版（寬度 640px 以下）：便當盒改成 2 欄、籌碼雷達儀表卡改成 1 欄、國際風向球每列 2 張、頁面標題字級縮小。
 - 📅 **持股股息與股東會**：持有股數 > 0 的股票，列出每股現金股利（證交所最新一期股利分派；上櫃股改用 Yahoo）、
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
@@ -3240,7 +3273,9 @@ USER_MANUAL: list[tuple[str, str]] = [
   國泰等「當下折抵」券商則直接以折扣後手續費計算。
 - 「💵 目前可用現金」用於可買股數、攤平試算與 AI 資金配置規劃。
 
-**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式（側邊欄顯示為 🟢 買入／🔴 賣出／⚙️ 直接校準）：
+**📝 持倉記帳（買入／賣出／直接校準）**：「💰 編輯持倉成本 → 📝 持倉記帳」有 3 種模式，以三顆並排按鈕切換：**買入**（選中時整顆翡翠綠）、**賣出**（選中時整顆珊瑚紅）、**校準**（選中時琥珀金）；
+未選中的按鈕為深色底配同色細框。下方送出鈕也跟著變色：「🟢 確認買入記帳」為綠色、「🔴 確認賣出記帳」為紅色，避免記錯方向
+（此處綠買紅賣是為了好分辨按鈕，與行情的紅漲綠跌無關）：
 - 🟢 **買入（加碼攤平）**：選股票、輸入買入股數與成交單價，按「確認買入記帳」。
   - 手續費依所選券商計算（整股、零股分開計算並各自套用最低手續費；次月退傭制券商以成交當下實收的牌告手續費計入）。
   - **新均價＝（原股數 × 原均價＋本筆成交金額＋買進手續費）÷ 新總股數**（均價含買進手續費，與券商 APP 一致）；還沒有持倉的股票會新增一筆持倉。
@@ -3252,7 +3287,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 勾選「將賣出淨入帳金額…加回可用現金」（預設勾選）時，淨入帳金額加回可用現金。
 - ⚙️ **直接校準（手動設定）**：直接輸入每檔的總股數與平均成本，按「💾 儲存持倉」，方便與券商對帳單對齊。
 - 防呆：股數與成交單價都必須大於 0；賣出股數不可超過目前持有股數。
-- 個股深度分析工作區的持倉看板下方也有「⚡ 快速記錄一筆買入 / 賣出」折疊區，可直接替目前這檔股票記帳（成交單價預設帶入最新收盤價，可修改）。
+- 個股深度分析工作區的持倉看板下方也有「⚡ 快速記錄一筆買入 / 賣出」折疊區（同樣用綠色「買入」／紅色「賣出」兩顆按鈕切換），可直接替目前這檔股票記帳（成交單價預設帶入最新收盤價，可修改）。
 - 每次記帳後立即更新持倉與可用現金，並同步寫入網址參數（`pos`、`cash`）、瀏覽器備份；已用 Google 登入時同時寫入雲端，
   每日盤後戰報讀到的就是最新持股。
 
@@ -3606,8 +3641,7 @@ with st.sidebar:
                             help="用於「資金可買股數與攤平試算」與「AI 資金配置規劃」；只存在你的瀏覽器與網址中。")
             st.markdown("**📝 持倉記帳**")
             show_trade_msg("sb")
-            st.radio("記帳方式", POS_MODES, key="pos_mode", horizontal=True, label_visibility="collapsed",
-                     format_func=lambda m: m.split("（")[0])  # 側邊欄只顯示短名：🟢 買入／🔴 賣出／⚙️ 直接校準
+            mode_switch("pos_mode", POS_MODES, "sb")  # 買入／賣出／校準 三顆彩色分段按鈕
             if st.session_state.pos_mode == POS_MODES[0]:
                 render_trade_panel("sb", "buy", st.session_state.watchlist)
             elif st.session_state.pos_mode == POS_MODES[1]:
