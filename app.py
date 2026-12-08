@@ -405,6 +405,17 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
   .stButton button:hover,.stFormSubmitButton button:hover{
     box-shadow:0 0 0 3px color-mix(in srgb,currentColor 9%,transparent),0 6px 16px -8px rgba(0,0,0,.28)}}
 
+/* ── 新聞／重訊：來源膠囊、日期小字、標題自然換行 ── */
+.tw-src{display:inline-block;font-size:.72rem;font-weight:600;line-height:1.5;padding:0 .5rem;margin-right:.45rem;
+  border-radius:999px;white-space:nowrap;vertical-align:1px;color:var(--text-secondary,inherit);
+  background:color-mix(in srgb,var(--text-primary,#888) 8%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary,#888) 14%,transparent)}
+.tw-src.official{color:var(--accent-color,inherit);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent-color,#888) 40%,transparent)}
+.tw-news-meta{font-size:13px;color:var(--text-secondary,inherit);opacity:.85;white-space:nowrap}
+[data-testid="stMain"] [data-testid="stMarkdownContainer"] :is(p,li,a){white-space:normal;overflow-wrap:anywhere;
+  word-break:break-word}
+[data-testid="stMain"] [data-testid="stMarkdownContainer"] li{line-height:1.5}
+
 /* ── 主題化 HTML 表格（取代 canvas 表格，跟著配色變數） ── */
 /* 現代無框線表格：移除外框與所有垂直格線，只留柔和水平分隔線（也套用到 Markdown 表格，例如使用手冊） */
 .tw-table{width:100%;border-collapse:collapse;border-spacing:0;font-size:.86rem;border:0!important;
@@ -1517,6 +1528,20 @@ def md_escape(text: str) -> str:
     return text
 
 
+def md_html(text: str) -> str:
+    """外部標題放進 unsafe_allow_html 的 Markdown：先跳脫 HTML（<、>、&），再跳脫 Markdown 符號。"""
+    return md_escape(html.escape(str(text), quote=False))
+
+
+SRC_CHIPS = {"official": ("🏛️ 官方源頭公告", "official"), "filing": ("📰 公告新聞", "filing")}
+
+
+def src_chip(kind: str) -> str:
+    """新聞／重訊來源的低眩光膠囊標籤（固定字串，取代 Streamlit 淺色徽章）。"""
+    text, cls = SRC_CHIPS[kind]
+    return f"<span class='tw-src {cls}'>{text}</span>"
+
+
 NEUTRAL = "#424242"  # 舊版中性色；改用 inherit 跟隨淺色／深色主題文字色
 
 
@@ -1653,6 +1678,10 @@ DARK_TEXT_CSS = """
 [data-testid="stMetricLabel"] p,.tw-table th{opacity:1!important;color:var(--text-secondary)!important}
 .tw-tile-head{opacity:1!important;color:var(--text-secondary)}
 [data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] *{opacity:1}
+[data-testid="stApp"] :is(a,a:visited){color:var(--tw-link)!important;text-decoration-color:color-mix(in srgb,var(--tw-link) 40%,transparent)!important;
+  text-underline-offset:3px;transition:color 160ms var(--tw-ease),text-decoration-color 160ms var(--tw-ease)}
+[data-testid="stApp"] a:hover{color:color-mix(in srgb,var(--tw-link) 80%,#fff)!important;text-decoration-color:currentColor!important}
+span.stMarkdownBadge{filter:invert(.9) hue-rotate(180deg);box-shadow:inset 0 0 0 1px rgba(0,0,0,.14)}
 """
 ESPRESSO_CSS = """
 [data-testid="stAlertContainer"]{background-color:var(--bg-card)!important;border:1px solid var(--tw-line)!important}
@@ -1668,10 +1697,8 @@ ESPRESSO_CSS = """
 [data-baseweb="popover"],[data-baseweb="popover"] ul,[data-baseweb="menu"],[role="listbox"],[role="tooltip"],
 [data-testid="stTooltipContent"]{background-color:var(--bg-card)!important;color:var(--text-primary)!important}
 [data-testid="stCode"] pre,code{background-color:color-mix(in srgb,var(--bg-card) 80%,#000)!important}
-[data-testid="stMarkdownContainer"] a{color:#E3B873!important;text-decoration-color:rgba(227,184,115,.45)!important}
 [data-testid="stRadioOption"]:has(input:checked)>div>div:first-child:not([data-testid]){
   background-color:var(--accent-color)!important;border-color:var(--accent-color)!important}
-span.stMarkdownBadge{filter:invert(.88) hue-rotate(180deg) sepia(.15)}  /* 徽章為淺色行內樣式：反相成深底亮字並保留色相 */
 [data-testid="stElementToolbarButtonContainer"],[data-testid="stElementToolbar"] button{
   background-color:var(--bg-card)!important;color:var(--text-primary)!important}
 """
@@ -1690,7 +1717,7 @@ def palette_css(pal: dict) -> str:
     elif d:
         bars += DARK_TABLE_CSS
     if d:
-        bars += DARK_TEXT_CSS
+        bars += DARK_TEXT_CSS + ":root{--tw-link:%s}" % ("#FBBF24" if pal["key"] == "espresso" else "#60A5FA")
     return f"""<style>
 :root{{--bg-main:{pal['bg']};--bg-card:{pal['card']};--bg-sidebar:{pal['sidebar']};--accent-color:{pal['accent']};
   --accent-text:{pal['accent_text']};--text-primary:{pal['text']};
@@ -3109,6 +3136,9 @@ USER_MANUAL: list[tuple[str, str]] = [
   - 「🎯 止盈 × 移動停利 × 停損」價位表、「🧮 資金可買股數與攤平試算機」的分批布局表與攤平模擬表也改為同樣的無框線 HTML 表格，
     數字欄靠右；「若全數賣出預估淨損益」與「APP 帳面淨損益」依攤平後／賣出後的損益正負上色（紅＝賺、綠＝賠）。
     其他表格（如首頁報價、回測明細）仍為可排序的互動表格，格線由 Streamlit 繪製。
+  - **新聞與重訊列表**：來源標籤為低眩光半透明膠囊（「🏛️ 官方源頭公告」以強調色描邊、「📰 公告新聞」為中性灰），
+    標題過長會自然換行完整顯示；深色主題下所有超連結改為亮天藍 #60A5FA（☕ 黑金暖米為香檳暖金 #FBBF24），
+    游標移入時更亮並顯示底線。其他 Streamlit 徽章（如關鍵字熱度、籌碼訊號）在深色主題下也轉為深底亮字。
   - **深色主題文字亮度**：主文字為高明度柔霧白 #F1F5F9（☕ 黑金暖米為燕麥米白 #F5EFE6）；說明小字、KPI 標籤、表頭與卡片標題
     改用不透明的亮銀灰 #CBD5E1（☕ 為暖沙米 #D6CBB8），不再以半透明壓暗。深色主題下的互動表格也提高對比，格內文字更亮。
     左側多空趨勢評分儀表板刻度為 0／25／50／75／100，四周留白加大，0 與 100 不會被切掉。
@@ -3153,7 +3183,7 @@ USER_MANUAL: list[tuple[str, str]] = [
   預估可領股息（每股現金股利 × 持有股數）、除息日與股息發放日（Yahoo Finance）、股東會日期（證交所），
   未公告顯示「待公告」，日期已過標註「（已過）」。
 - 📢 **持股近期重大資訊**：每檔最新 3 則（上市／上櫃當日官方重大訊息優先，標示「🏛️ 官方源頭公告」；
-  當日沒有官方重訊時，先補近 7 天營收／法說會／除息／董事會相關公告新聞，標示「📰 近期重要公告彙整」，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
+  當日沒有官方重訊時，先補近 7 天營收／法說會／除息／董事會相關公告新聞，標示「📰 公告新聞」膠囊，再補 Google News 近期新聞），點標題看原文，按「🔍 深入分析」直接進入個股分析。
 
 1. **找標的**：左側「🧭 功能導航選單」選 **🔍 全市場潛力股雷達**（全市場海選技術面最強的 10 檔），
    或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股配置**，取得 3 套 AI 購買組合。
@@ -3344,7 +3374,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 | 情報 | 來源 | 更新頻率 | 怎麼看 |
 |---|---|---|---|
 | 🏛️ **官方源頭公告** | 證交所 `t187ap04_L`／櫃買 `mopsfin_t187ap04_O` 當日重大訊息 | 每 5 分鐘 | 記者寫新聞前的最源頭公告；與新聞說法不同時以官方為準 |
-| 📰 **近期重要公告彙整** | Google News 近 7 天含「營收、法說會、除息、董事會、公開資訊觀測站」的新聞 | 約 15 分鐘 | 週末假日或當日該股沒有官方重訊時自動補上，標示「（近期重要公告彙整）」；屬媒體轉述，非官方原文 |
+| 📰 **近期重要公告彙整**（畫面標籤「📰 公告新聞」） | Google News 近 7 天含「營收、法說會、除息、董事會、公開資訊觀測站」的新聞 | 約 15 分鐘 | 週末假日或當日該股沒有官方重訊時自動補上，標示「（近期重要公告彙整）」；屬媒體轉述，非官方原文 |
 | 💰 **三大法人買賣超** | 證交所 T86 日報（上市）／櫃買三大法人 OpenAPI（上櫃） | 盤後約 16:00 公布 | 外資、投信**最新一日**與**近 5 個交易日累計**張數；紅色＝買超、綠色＝賣超（上櫃僅最新一日） |
 | 🔥 **盤中爆量異動** | 證交所 MIS 即時報價（`mis.twse.com.tw`）：成交價 `z`、當日累積成交張數 `v`、昨收 `y` | 15 秒快取 | 量比＝今日累積成交張數 ÷ 前 5 個交易日均量（Yahoo 日 K）；**量比 > 1.8 且現價高於昨收** → 「🔥 主力異常爆量進場（領先新聞訊號）」 |
 | ⚠️ **內部人申報賣股預警** | 證交所 `t187ap12_L`／櫃買 `mopsfin_t187ap12_O` 內部人持股轉讓事前申報 | 每 30 分鐘 | 持股或自選股的董監、大股東申報轉讓時亮紅色警示，顯示申報人、轉讓張數、方式與有效期間 |
@@ -4172,15 +4202,15 @@ def render_firsthand_radar(fd: dict) -> None:
         st.markdown(bento(tiles, 4, "radar"), unsafe_allow_html=True)
         if fd["material"]:
             for m in fd["material"][:5]:
-                st.markdown(f":blue-badge[🏛️ 官方源頭公告] {md_escape(m['title'])} "
+                st.markdown(f"{src_chip('official')}{md_html(m['title'])} "
                             f"<span style='opacity:.6;font-size:13px'>{fmt_time(m['published'])}</span>",
                             unsafe_allow_html=True)
         elif fd["filings"]:
             st.caption(f"🏛️ 今日無本公司官方重大訊息，改列近 7 天重要公告新聞{fh.FILING_LABEL}：")
             for m in fd["filings"][:5]:
-                st.markdown(f":gray-badge[📰 近期重要公告彙整] [{md_escape(m['title'])}]({m['link']}) "
-                            f"<span style='opacity:.6;font-size:13px'>{fmt_date(m['published'])}｜"
-                            f"{md_escape(m['source'])}</span>", unsafe_allow_html=True)
+                st.markdown(f"{src_chip('filing')}[{md_html(m['title'])}]({m['link']}) "
+                            f"<span class='tw-news-meta'>{fmt_date(m['published'])}｜"
+                            f"{md_html(m['source'])}</span>", unsafe_allow_html=True)
         else:
             st.caption("🏛️ 今日無本公司官方重大訊息，近 7 天也沒有營收、法說會、除息、董事會相關公告新聞。")
         if vol and vol["source"].startswith("Yahoo"):
@@ -4739,14 +4769,14 @@ def page_home() -> None:
             if not items:
                 st.caption("近期無相關資訊。")
             for n in items:
-                title = md_escape(n["title"])
+                title = md_html(n["title"])
                 title = f"[{title}]({n['link']})" if n.get("link") else title
                 if n.get("official"):
-                    title = f":blue-badge[🏛️ 官方源頭公告] {title}"
+                    title = src_chip("official") + title
                 elif n.get("filing"):
-                    title = f":gray-badge[📰 近期重要公告彙整] {title}"
-                src = "" if n.get("official") else f"｜{md_escape(n['source'])}"
-                st.markdown(f"- {title} <span style='opacity:.6;font-size:13px'>{fmt_date(n['published'])}{src}</span>",
+                    title = src_chip("filing") + title
+                src = "" if n.get("official") else f"｜{md_html(n['source'])}"
+                st.markdown(f"- {title} <span class='tw-news-meta'>{fmt_date(n['published'])}{src}</span>",
                             unsafe_allow_html=True)
 
 
