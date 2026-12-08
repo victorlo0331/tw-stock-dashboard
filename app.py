@@ -371,6 +371,14 @@ span.stMarkdownBadge{transition:box-shadow 160ms var(--tw-ease),filter 160ms var
 [data-testid="stSidebar"] [class*="st-key-tw_wl_"] [data-testid="stColumn"]{min-width:0!important}
 
 /* ── 側邊欄功能導覽：隱藏單選圈圈，改為緊湊導覽列（只作用於 .st-key-tw_nav） ── */
+.tw-brand{display:flex;flex-direction:column;gap:3px;padding:.1rem .2rem .8rem;margin-bottom:.7rem;
+  border-bottom:1px solid var(--tw-line)}
+.tw-brand b{font-size:1.02rem;font-weight:700;letter-spacing:.01em;line-height:1.3;color:var(--text-primary,inherit)}
+.tw-brand span{font-size:.62rem;font-weight:600;letter-spacing:.22em;line-height:1.2;
+  color:var(--text-secondary,inherit);opacity:.85;font-family:var(--tw-num)}
+/* 導覽膠囊撐滿側邊欄寬度，與下方輸入框、按鈕左右切齊 */
+.st-key-tw_nav,.st-key-tw_nav [data-testid="stElementContainer"],.st-key-tw_nav [data-testid="stRadio"],
+.st-key-tw_nav [role="radiogroup"],.st-key-tw_nav label{width:100%!important;max-width:100%!important;box-sizing:border-box!important}
 .tw-nav-label{font-size:.75rem;font-weight:600;letter-spacing:.14em;opacity:.55;margin:.15rem 0 .4rem .2rem}
 .st-key-tw_nav [data-testid="stRadioGroup"]{gap:4px;min-height:0;align-items:stretch}
 .st-key-tw_nav [data-testid="stRadioGroup"]>*{width:100%}
@@ -1688,6 +1696,8 @@ def ui_palette() -> dict:
     extra = UI_THEME_EXTRA.get(key, {})
     sidebar = extra.get("sidebar") or (mix(bg, card, 0.55) if dark else mix(bg, TEXT_DARK, 0.03))
     accent_text = "#0B0E14" if contrast(accent, "#0B0E14") >= contrast(accent, "#FFFFFF") else "#FFFFFF"
+    if accent.upper() == "#F59E0B":  # 琥珀亮橘主按鈕統一白色粗體字（與買入／賣出／校準一致）
+        accent_text = "#FFFFFF"
     return {"key": key, "bg": bg, "card": card, "sidebar": sidebar, "accent": accent, "accent_text": accent_text,
             "text": text, "dark": dark, "extra": extra}
 
@@ -1806,7 +1816,10 @@ def palette_css(pal: dict) -> str:
   background-color:var(--bg-card);color:var(--text-primary);border-color:var(--tw-line)}}
 [data-testid="stBaseButton-primary"],[data-testid="stBaseButton-primaryFormSubmit"]{{background-color:var(--accent-color)!important;
   border-color:var(--accent-color)!important;color:var(--accent-text)!important}}
-[data-testid="stBaseButton-primary"] p,[data-testid="stBaseButton-primaryFormSubmit"] p{{color:var(--accent-text)!important}}
+[data-testid="stBaseButton-primary"] :is(p,span,div),[data-testid="stBaseButton-primaryFormSubmit"] :is(p,span,div){{
+  color:var(--accent-text)!important}}
+[data-testid="stBaseButton-primary"],[data-testid="stBaseButton-primaryFormSubmit"],
+[data-testid="stBaseButton-primary"] p,[data-testid="stBaseButton-primaryFormSubmit"] p{{font-weight:700}}
 [class*="st-key-tw_card"] .tw-tile{{background-color:var(--bg-main)}}
 .st-key-tw_nav [data-testid="stRadioOption"][data-selected]::before,
 .st-key-tw_nav [data-testid="stRadioOption"]:has(input:checked)::before{{background:var(--accent-color);
@@ -3213,7 +3226,10 @@ USER_MANUAL: list[tuple[str, str]] = [
     未選中的分頁文字較淡、游標移入時變清楚。按鈕游標移入時邊框微亮、背景柔和提亮並出現淡淡光暈；
     按鈕、分頁與左側導覽選項按下時縮到 98.5%。
   - **側邊欄自選股**改為卡片列表，目前分析中的股票以金色左邊條與「▶」標示。
-  - **側邊欄功能導航選單**改為緊湊導覽列（不顯示單選圈圈）：目前所在頁面以淡底卡片、粗體與左側 3px 強調色指示條標示，
+  - **側邊欄最上方品牌標頭**：「⚡ 台股 AI 量化戰情室」粗體標題＋極小字距英文副標「TW STOCK QUANT TERMINAL」，底部一道細分隔線。
+  - **主要按鈕文字**：所有主要按鈕（如「🚀 幫我規劃這筆資金怎麼買」「🚀 啟動 AI 三輪多空辯論」）為粗體；
+    強調色為琥珀亮橘 #F59E0B（預設彭博極夜黑）時一律白字，其他強調色依對比自動選深字或白字。
+  - **側邊欄功能導航選單**改為緊湊導覽列（不顯示單選圈圈，選項撐滿側邊欄寬度、與下方輸入框和按鈕左右切齊）：目前所在頁面以淡底卡片、粗體與左側 3px 強調色指示條標示，
     游標移入其他項目時背景微亮；「圖表區間」等其他選項維持原樣。
   - 所有過渡動畫統一 0.16 秒、`cubic-bezier(0.22, 1, 0.36, 1)` 曲線。使用滑鼠時，卡片在游標移入時上浮 2px、邊框與陰影加深；
     手機觸控不觸發 hover。系統開啟「減少動態效果」時取消上浮與縮放，只保留顏色變化。
@@ -3586,12 +3602,14 @@ def page_manual() -> None:
 
 
 with st.sidebar:
+    st.markdown("<div class='tw-brand'><b>⚡ 台股 AI 量化戰情室</b><span>TW STOCK QUANT TERMINAL</span></div>",
+                unsafe_allow_html=True)  # 固定字串的品牌標頭
     sync_watchlist_storage()
     if st.session_state.get("nav_page") not in PAGES:  # 改名前的舊標籤（雲端更新時仍開著的分頁）→ 對應到新短標題
         st.session_state.nav_page = LEGACY_PAGES.get(st.session_state.get("nav_page"), PAGE_HOME)
     st.markdown("<div class='tw-nav-label'>🧭 功能導航選單</div>", unsafe_allow_html=True)
     with st.container(key="tw_nav"):  # 只改造這組導覽 radio 的外觀；路由仍由 key="nav_page" 決定
-        st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed")
+        st.radio("前往", PAGES, key="nav_page", label_visibility="collapsed", width="stretch")
 
     st.divider()
     st.header("💵 可用資金預算")
