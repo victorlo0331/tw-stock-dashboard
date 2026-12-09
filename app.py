@@ -3522,7 +3522,8 @@ USER_MANUAL: list[tuple[str, str]] = [
 """),
     ("8️⃣ 每日盤後 Gmail 戰報（自動推播）", """
 專案內建 GitHub Actions 排程（`.github/workflows/daily_report.yml` 執行 `daily_alert.py`），
-**週一至週五台灣時間 16:45** 自動巡檢並寄出「📊 台股盤後重點與明日買賣點戰報」到你的 Gmail。
+**週一至週五台灣時間 16:17** 觸發排程，自動巡檢並寄出「📊 台股盤後重點與明日買賣點戰報」到你的 Gmail，通常約 **16:20 前後**送達。
+排程刻意設在冷門的非整點分鐘（UTC `17 8 * * 1-5`），避開 GitHub Actions 整點／刻鐘的全球排程尖峰，減少排隊延遲。
 
 **巡檢哪些股票？**
 1. 讀取 Supabase 雲端 `user_portfolios` 中 **`PORTFOLIO_EMAIL`（預設等於 `GMAIL_USER`）** 的資料，Email **不分大小寫**比對；
@@ -3556,7 +3557,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 3. 到 **Actions → Daily TW Stock Report → Run workflow** 手動一鍵測試發信（預設勾選「非交易日也強制寄送」）。
 
 ⚠️ 網站只有**登入後**才會把自選股與持倉寫入雲端；未登入時資料只在網址與瀏覽器，戰報讀不到，會依 `WATCHLIST` 或預設清單巡檢。
-GitHub 排程尖峰時段可能延遲數分鐘到數十分鐘。金鑰只存在 GitHub Secrets，不會寫進程式碼。
+GitHub 免費版排程仍可能延遲數分鐘，偶爾更久，送達時間不保證。若當日三大法人或融資融券資料在執行時尚未公布，戰報會自動改用最近一個已公布的交易日資料。金鑰只存在 GitHub Secrets，不會寫進程式碼。
 """),
     ("9️⃣ 常見問題排解（FAQ）", """
 - **Q：AI 顯示暫時高負載（503）或無回應？**

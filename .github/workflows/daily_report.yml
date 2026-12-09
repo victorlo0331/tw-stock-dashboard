@@ -8,7 +8,7 @@ name: Daily TW Stock Report
 
 on:
   schedule:
-    - cron: "45 8 * * 1-5"   # 週一至週五 UTC 08:45 = 台灣時間 16:45（GitHub 排程可能延遲數分鐘）
+    - cron: "17 8 * * 1-5"   # 週一至週五 UTC 08:17 = 台灣時間 16:17；刻意避開整點／刻鐘的 GitHub 排程尖峰排隊
   workflow_dispatch:
     inputs:
       force:
