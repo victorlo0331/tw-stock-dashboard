@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import logging
 import os
 import re
 import smtplib
@@ -39,6 +40,8 @@ import firsthand as fh
 
 fh.ms.DEFAULT_TIMEOUT = 30  # 排程環境不需秒開：沿用較長超時，避免官方端點偶爾慢回應就漏報
 
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)  # 它的錯誤訊息會把股票代號印進公開紀錄
+
 DEFAULT_WATCHLIST = "2330.TW,2317.TW,2454.TW,0050.TW"
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
 CLAUDE_MODEL = "claude-opus-5-5"
@@ -51,6 +54,12 @@ BATCH_MAX = 8        # 單批最多檔數
 TZ = fh.TZ
 UP, DOWN = "#d32f2f", "#2e7d32"  # 台股慣例：漲紅跌綠
 FEE_RATE = 0.001425
+
+
+def log(text: str) -> None:
+    """印到執行紀錄。repo 是公開的，Actions 紀錄任何人都看得到，所以遮蔽 Email 與股票代號。"""
+    text = re.sub(r"[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+", "***", str(text))
+    print(re.sub(r"(?:(?:tse|otc)_)?(?<![0-9])[0-9]{4,6}[A-Z]?\.TWO?(?![A-Za-z])", "***", text, flags=re.I))
 
 
 def load_cloud_portfolio() -> tuple[dict | None, str | None, str | None]:
@@ -67,7 +76,7 @@ def load_cloud_portfolio() -> tuple[dict | None, str | None, str | None]:
         return None, None, f"雲端讀取失敗：{type(e).__name__}: {str(e)[:200]}"
     if data is None:
         return None, matched, note
-    print(f"☁️ {note}（{matched}）")
+    log(f"☁️ {note}")
     return data, matched, None
 
 
@@ -125,7 +134,7 @@ def latest_t86() -> tuple[str | None, dict]:
         try:
             table = fh.fetch_t86(day)
         except Exception as e:  # noqa: BLE001
-            print(f"T86 {day} 讀取失敗：{e}")
+            log(f"T86 {day} 讀取失敗：{e}")
             time.sleep(2)
             continue
         if table:
@@ -142,7 +151,7 @@ def margin_tables(n: int = 4) -> dict[bool, list[tuple[str, dict]]]:
             try:
                 table = fh.fetch_margin_trading(day, otc)
             except Exception as e:  # noqa: BLE001
-                print(f"融資融券 {'上櫃' if otc else '上市'} {day} 讀取失敗：{e}")
+                log(f"融資融券 {'上櫃' if otc else '上市'} {day} 讀取失敗：{e}")
                 time.sleep(2)
                 continue
             if table:
@@ -158,17 +167,17 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
     try:
         quotes = fh.fetch_mis(tuple(symbols))
     except Exception as e:  # noqa: BLE001
-        print(f"MIS 即時報價讀取失敗：{e}")
+        log(f"MIS 即時報價讀取失敗：{e}")
         quotes = {}
     material, m_err = fh.fetch_material()
     insider, i_err = fh.fetch_insider()
     for err in m_err + i_err:
-        print(f"⚠️ {err} 讀取失敗")
+        log(f"⚠️ {err} 讀取失敗")
     t86_day, t86 = latest_t86()
     try:
         tpex_day, tpex = fh.fetch_tpex_insti()
     except Exception as e:  # noqa: BLE001
-        print(f"櫃買三大法人讀取失敗：{e}")
+        log(f"櫃買三大法人讀取失敗：{e}")
         tpex_day, tpex = None, {}
     margins = margin_tables()
 
@@ -551,7 +560,7 @@ def ai_sections(prompt: str, batch: list[dict], need: set[str], dead: set[str]) 
         if new:
             got.update(new)
             used.add(model)
-        print(f"{model} 有回應，合格段落累計 {len(got)}/{len(need)}")
+        log(f"{model} 有回應，合格段落累計 {len(got)}/{len(need)}")
 
     if key := os.environ.get("GEMINI_API_KEY", "").strip():
         from google import genai
@@ -564,7 +573,7 @@ def ai_sections(prompt: str, batch: list[dict], need: set[str], dead: set[str]) 
             if model in dead:
                 continue
             if time.monotonic() > deadline:
-                print("Gemini 已達本批時間上限，停止重試。")
+                log("Gemini 已達本批時間上限，停止重試。")
                 break
             try:
                 take(model, ask_gemini(client, model, prompt))
@@ -573,19 +582,19 @@ def ai_sections(prompt: str, batch: list[dict], need: set[str], dead: set[str]) 
                     break
             except Exception as e:  # noqa: BLE001
                 code = getattr(e, "code", None)
-                print(f"Gemini {model} 失敗：{type(e).__name__} {str(e)[:300]}")
+                log(f"Gemini {model} 失敗：{type(e).__name__} {str(e)[:300]}")
                 if code in (400, 401, 403, 404):  # 金鑰或模型本身的問題，等待也不會好
                     dead.add(model)
                     continue
                 time.sleep(RETRY_WAIT)
     else:
-        print("未設定 GEMINI_API_KEY。")
+        log("未設定 GEMINI_API_KEY。")
     if not need <= got.keys() and os.environ.get("ANTHROPIC_API_KEY", "").strip() and CLAUDE_MODEL not in dead:
         try:
             take(CLAUDE_MODEL, ask_claude(prompt))
         except Exception as e:  # noqa: BLE001
             dead.add(CLAUDE_MODEL)
-            print(f"Claude 備援失敗：{type(e).__name__} {str(e)[:300]}")
+            log(f"Claude 備援失敗：{type(e).__name__} {str(e)[:300]}")
     return got, used
 
 
@@ -600,7 +609,7 @@ def build_report(facts: list[dict], date_text: str) -> str:
         try:
             got, models = ai_sections(build_prompt(batch, date_text, others, n == 0), batch, need, dead)
         except Exception as e:  # noqa: BLE001
-            print(f"第 {n + 1} 批 AI 生成失敗：{type(e).__name__} {str(e)[:300]}")
+            log(f"第 {n + 1} 批 AI 生成失敗：{type(e).__name__} {str(e)[:300]}")
             continue
         sections.update(got)
         used |= models
@@ -613,7 +622,7 @@ def build_report(facts: list[dict], date_text: str) -> str:
         note = f"🤖 以下由 {'、'.join(sorted(used))} 分析產生。"
         if missing:
             note += f"其中 {'、'.join(missing)} 由本地量化規則引擎補上。"
-    print(note)
+    log(f"戰報段落：AI 撰寫 {len(facts) - len(missing)} 檔（{'、'.join(sorted(used)) or '無'}），規則引擎 {len(missing)} 檔")
     return f"<p style='color:#757575;font-size:12px'>{html.escape(note)}</p>" + "\n".join(parts)
 
 
@@ -696,7 +705,7 @@ def send_mail(subject: str, html_body: str) -> None:
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
         smtp.login(user, password)
         smtp.sendmail(user, [a.strip() for a in to.split(",")], msg.as_string())
-    print(f"✅ 戰報已寄出至 {to}")
+    log("✅ 戰報已寄出")
 
 
 def preview(body: str) -> None:
@@ -725,12 +734,11 @@ def main(dry_run: bool = False) -> None:
         fallback = "GitHub WATCHLIST 變數" if env_wl else "預設清單"
         reason = error or (f"帳號（{email}）的雲端資料沒有任何自選股或持股" if data is not None else "找不到雲端資料")
         source, status = "自選股", f"⚠️ {reason}，暫以{fallback}發送（共 {len(symbols)} 檔）"
-    print(status)
-    print(f"巡檢清單：{', '.join(symbols)}")
+    log(status)
     facts, traded_today = collect(symbols, holds)
     force = os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes")
     if not traded_today and not force and not dry_run:
-        print("今天不是交易日（MIS 報價日期不是今天），略過寄信。手動測試請設定 FORCE_SEND=1。")
+        log("今天不是交易日（MIS 報價日期不是今天），略過寄信。手動測試請設定 FORCE_SEND=1。")
         return
     now = pd.Timestamp.now(tz=TZ)
     date_text = f"{now:%Y-%m-%d}（{'一二三四五六日'[now.weekday()]}）"
@@ -752,5 +760,5 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001
-        print(f"❌ 執行失敗：{e}")
+        log(f"❌ 執行失敗：{e}")
         sys.exit(1)

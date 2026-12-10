@@ -3544,7 +3544,7 @@ USER_MANUAL: list[tuple[str, str]] = [
 - 每封信固定有「📌 今日 3 大重點」「🚨 第一手情報警示」與**每一檔**的今日表現與籌碼、明日判斷、買賣點與停損止盈參考，優先由 Gemini AI 撰寫（只能引用提供的數字）。
 - **AI 忙碌時會耐心重試**：依序輪換 `gemini-2.5-flash` → `gemini-3.5-flash` → `gemini-3.5-flash-lite` → `gemini-2.5-flash-lite`，
   每次失敗等 15 秒再換下一個，最多輪 2 圈、每批約 4 分鐘；金鑰錯誤或模型已下架則不等待，直接換下一個。
-- 選用的 Claude 備援：執行環境有 `ANTHROPIC_API_KEY` 時，Gemini 全部失敗會改用 Claude（依用量計費）。GitHub 排程**預設沒有傳入這把金鑰**，所以目前不會啟用。
+- 選用的 Claude 備援：在 GitHub Secrets 新增 `ANTHROPIC_API_KEY` 後，Gemini 沒能寫齊時會改用 Claude（依用量計費，該批股票的數據與持倉會送到 Anthropic）；沒設定就不啟用。
 - **超過 5 檔自動分批**：「💼 真實持倉」與「⭐ 觀察收藏」分開請 AI 撰寫再合併（單批最多 8 檔），避免內容過長而失敗。
 - **AI 沒回應也有完整內容**：改由**本地量化規則引擎**依官方數據產生同樣結構的戰報；AI 只漏寫某幾檔時，也只補那幾檔。
   信件開頭會註明這次由哪個 AI 模型或規則引擎產生。
@@ -3564,14 +3564,15 @@ USER_MANUAL: list[tuple[str, str]] = [
 1. Gmail 帳號開啟「兩步驟驗證」，到 Google 帳戶「應用程式密碼」產生一組 16 碼密碼。
 2. GitHub 專案 → **Settings → Secrets and variables → Actions**：
    - **Secrets**：`GEMINI_API_KEY`、`GMAIL_USER`（你的 Gmail）、`GMAIL_APP_PASSWORD`（上一步的應用程式密碼）、
-     `SUPABASE_URL`、`SUPABASE_KEY`（讀取雲端持股，與網站相同）
+     `SUPABASE_URL`、`SUPABASE_KEY`（讀取雲端持股，與網站相同）、`ANTHROPIC_API_KEY`（選用，Claude 備援）
    - **Variables**（選用）：`WATCHLIST`（例：`2330.TW,2317.TW,2454.TW,0050.TW`）、`MAIL_TO`（另寄其他信箱）、
      `PORTFOLIO_EMAIL`（網站登入 Email 與 Gmail 不同時填寫）
 3. 到 **Actions → Daily TW Stock Report → Run workflow** 手動一鍵測試發信（預設勾選「非交易日也強制寄送」）。
 4. 在自己的電腦想先看內容、不寄信：執行 `python daily_alert.py --dry-run`，戰報會印在終端機並存成 `test-results/daily_alert_preview.html`。
 
 ⚠️ 網站只有**登入後**才會把自選股與持倉寫入雲端；未登入時資料只在網址與瀏覽器，戰報讀不到，會依 `WATCHLIST` 或預設清單巡檢。
-GitHub 免費版排程仍可能延遲數分鐘，偶爾更久，送達時間不保證。若當日三大法人或融資融券資料在執行時尚未公布，戰報會自動改用最近一個已公布的交易日資料。金鑰只存在 GitHub Secrets，不會寫進程式碼。
+GitHub 免費版排程仍可能延遲數分鐘，偶爾更久，送達時間不保證。若當日三大法人或融資融券資料在執行時尚未公布，戰報會自動改用最近一個已公布的交易日資料。金鑰只存在 GitHub Secrets，不會寫進程式碼；
+GitHub Actions 執行紀錄只印檔數與執行狀態，Email 與股票代號一律遮蔽。
 """),
     ("9️⃣ 常見問題排解（FAQ）", """
 - **Q：AI 顯示暫時高負載（503）或無回應？**
