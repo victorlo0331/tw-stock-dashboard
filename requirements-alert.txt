@@ -3,4 +3,5 @@ pandas
 numpy
 requests
 google-genai
+anthropic==2.19.0
 supabase
