@@ -47,6 +47,7 @@
 - **每週一台灣時間 09:00**，GitHub Actions（`.github/workflows/weekly_review.yml`，UTC `0 1 * * 1`）執行 `weekly_review.py`，
   以 Gemini 依序扮演五個角色產生《每週網站主動研發設計與資安驗收報告》寄到 `GMAIL_USER`（可 `workflow_dispatch` 手動執行）；
   只送程式大綱與手冊、不修改任何檔案。舊的每月體檢（`monthly_review.py`／`.yml`）已移除，避免重複排程。
+  寄信前一定先跑 `review_check.py` 查核（資料來源對照 `VERIFIED_SOURCES`、函式／檔案存在、公式陷阱、三級風險重判）＋ Gemini 查核官補查，錯誤直接加註在施工指令開頭。**新驗證過的端點要登錄到 `review_check.VERIFIED_SOURCES`**；照每週信施工前仍須自行實測端點。
 
 ## 6. 開發把關工具
 - 提交前 Hook 版本控管於 `.githooks/pre-commit`（離線 `py_compile` 語法檢查＋暫存區金鑰外洩掃描，失敗即中斷 commit）；
