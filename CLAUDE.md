@@ -52,7 +52,9 @@
 - 提交前 Hook 版本控管於 `.githooks/pre-commit`（離線 `py_compile` 語法檢查＋暫存區金鑰外洩掃描，失敗即中斷 commit）；
   新電腦需執行一次 `git config core.hooksPath .githooks` 啟用。**不得用 `--no-verify` 略過**，除非使用者明確要求。
 - `/secret-leak-detector`：commit 前人工判讀版金鑰掃描；`/sync-manual-auditor`：修改功能後比對 `USER_MANUAL`／`MANUAL_TIPS` 是否同步。
+  `/sync-manual-updater`：依 git diff 直接修補手冊常數（只改 `USER_MANUAL`／`MANUAL_TIPS`）；`/api-resilience-checker`：唯讀巡檢外部請求的 timeout、try-except 與降級。
 - `.github/workflows/api_health.yml`（`api_health.py`）：每週日 UTC 12:00 Ping 證交所／櫃買／yfinance／Supabase／Gemini，日誌不得印出任何金鑰或 Header。
+- `.github/workflows/actions_version_audit.yml`（`actions_audit.py`）：每月 1 日 UTC 02:23 唯讀稽核各 Action 是否有新主版本，具寫入權限工作流未釘選 commit SHA 即失敗；只有 `contents: read`、不讀自訂 Secrets。
 - `.github/workflows/tdcc_weekly.yml`（`tdcc_snapshot.py`）：每週六 UTC 04:00（週一 02:00 補抓）存集保戶股權分散表快照到 `data/tdcc/`，累積千張大戶／散戶比歷史；不需 Secrets，`contents: write` 只用來 commit `data/tdcc/`（出現其他檔案即中止）；因持有寫入權限，`requests` 與 Action 一律固定版本／commit SHA，升級時需重新審核。網站只讀 repo 內快照，不即時連 TDCC。
 
 ## 7. 已安裝的外部開發 Skill（`.claude/skills/`，皆經首席風控審核後安裝）

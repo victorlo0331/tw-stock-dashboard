@@ -1,0 +1,24 @@
+# 🔒 每月 GitHub Actions 版本與 SHA 釘選稽核（actions_audit.py）
+# 唯讀：permissions 只有 contents: read，不寫入 repo、不讀取任何自訂 Secrets（只用 GitHub 自動產生的 GITHUB_TOKEN 提高 API 查詢額度）
+name: Actions Version Audit
+
+on:
+  schedule:
+    - cron: "23 2 1 * *"   # 每月 1 日 UTC 02:23 = 台灣時間 10:23
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Audit action versions and SHA pins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 actions_audit.py
