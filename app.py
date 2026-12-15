@@ -1769,6 +1769,18 @@ ESPRESSO_CSS = """
 """
 
 
+# 深色主題（含黑金、極夜、深海、深色自訂）：提示框一律改為低眩光的深暖琥珀炭底，避免黑底中跳出刺眼亮色長條（固定字串）
+DARK_ALERT_CSS = """
+[data-testid="stAlertContainer"]{background-color:rgba(245,158,11,0.12)!important;border:1px solid rgba(245,158,11,0.35)!important;
+  color:#F5EFE6!important}
+[data-testid="stAlertContainer"] *{color:#F5EFE6!important}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]){box-shadow:inset 3px 0 0 #E05252}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]){box-shadow:inset 3px 0 0 #E0A040}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]){box-shadow:inset 3px 0 0 #34A873}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]){box-shadow:inset 3px 0 0 #D4A359}
+"""
+
+
 def palette_css(pal: dict) -> str:
     """把配色寫成 CSS 變數並覆寫 Streamlit 主畫面、側邊欄、輸入元件與按鈕；台股紅漲綠跌色不受配色影響。"""
     d, ex = pal["dark"], pal.get("extra") or {}
@@ -1783,6 +1795,7 @@ def palette_css(pal: dict) -> str:
         bars += DARK_TABLE_CSS
     if d:
         warm = pal["key"] == "espresso"
+        bars += DARK_ALERT_CSS
         bars += DARK_TEXT_CSS + ":root{--tw-link:%s;--tw-th:%s;--tw-td:%s}" % (
             "#FBBF24" if warm else "#60A5FA", "#EAE2D3" if warm else "#E2E8F0", "#F5EFE6" if warm else "#F8FAFC")
     return f"""<style>
@@ -3170,7 +3183,27 @@ cloud_restore()  # 登入者：雲端資料優先；未登入或連不上：沿�
 USER_MANUAL: list[tuple[str, str]] = [
     ("1️⃣ 快速上手 4 步驟", """
 **🏠 首頁：個人投資戰情室**（打開網站預設進入，左側選單第 1 項）
-- ⚡ **即時報價一覽**（最上方，秒開）：持股（沒有持股時改看自選股）的即時價、漲跌%、今日張數與報價來源，
+- 🤖 **AI 戰情諮詢**（首頁最上方，全站唯一的綜合對話框）：只有**一個自然語言輸入框**＋「🚀 立即諮詢分析」按鈕，
+  什麼都能問——消息真偽（誘餌還是順風車）、該警覺離場還是買入，或「我 120 元停損賣出、跌到 105 元再用拿回的錢買入會怎樣」。
+  **載入首頁時不呼叫 AI、不額外抓資料**，按下按鈕才分析。持股或自選股有內部人申報賣股預警時，旁邊多一顆「⚡ 帶入上方預警」，
+  一鍵把預警內容帶進同一個輸入框（可再修改），共用同一個回答區。
+  - **自動辨識股票**：問題裡的代號（例 2313）或中文簡稱（持股、自選股、常用股與證交所／櫃買全市場盤後名單），最多 3 檔；
+    沒點名股票時自動帶入你的持股（沒持股則用自選股）前 3 檔。每檔帶入現價（證交所 MIS 優先）、持有股數與均價、
+    扣稅費後的預估淨損益與回本價、近 20 日支撐／壓力、停損參考（支撐 × 0.97）、MA20／MA60／RSI、技術評分，以及三大法人、官方重訊、內部人申報、融資融券與集保（同第 7️⃣ 節）。
+  - **自動情境精算（程式算、AI 不心算）**：依價位前後的字詞判斷——數字後面接「止損／停損／停利／止盈／賣出／賣掉／出清／出場／賣」為**賣出價**；
+    數字後面接「買回／接回／回補／買進／買入／再買／攤平／加碼／承接／買」，或前面有「跌到／跌至／跌回／回到／回測／拉回／低點」為**買回價**；
+    「N 張」「N 股」為股數（沒寫時用持有股數，未持有則以 1 張試算）。精算對象為第一檔辨識到的股票，依左側所選券商計算：
+    賣出成交金額、手續費、證交稅（股票 0.3%／ETF 0.1%）、**實拿現金**、已實現淨損益、次月退傭（不計入實拿）、
+    **買回原股數的最高價**；有買回價時再算低點可買回股數（含手續費）、剩餘現金、**股數變化**、
+    **總資產回本價變化**（股價要漲到多少，賣出全部持股的實拿現金＋剩餘現金才回到原始投入）、
+    真的跌到買回價時換手比續抱多／少多少，以及沒跌到就反彈回現價時的**踏空**差額。只有買入價時（攤平），試算買入金額、可用現金是否足夠、攤平後均價與回本價。
+  - **統一四段回覆**：📖 白話直白解讀、🎭 情報真偽鑑定（誘餌陷阱／洗盤假利空／順風車／真警訊，或操作劇本的成功條件與踏空、稅費風險）、
+    🛡️ 行動與風控重點、👀 接下來 3 天關鍵觀察指標；精算表固定顯示在回覆上方。語氣跟著「🌱 白話好懂／📊 專業術語」閱讀風格切換。
+  - **AI 與保底**：有 Gemini API Key 時由 Gemini 撰寫（塞車自動換備援模型），只能引用程式提供的數字；
+    沒有金鑰或 AI 失敗時，改由**本地規則**產生同樣四段：重訊／內部人標題含利多關鍵字（營收創新高、庫藏股、法說會等）
+    或利空關鍵字（處分、減資、注意股、處置、申報轉讓等），再對照三大法人近期合計買賣超——利多但法人賣超＝疑似誘餌、
+    利空但法人買超＝疑似洗盤假利空、同向偏多＝順風車、利空且法人賣超＝真警訊。修改問題文字後，舊回答會自動隱藏。
+- ⚡ **即時報價一覽**（AI 戰情諮詢下方，秒開）：持股（沒有持股時改看自選股）的即時價、漲跌%、今日張數與報價來源，
   以及持股與自選股的內部人申報賣股預警。即時價優先用證交所 MIS（1 次請求取回全部股票），查無時用 Yahoo **單次批次**下載近 5 日行情
   （最新交易日以官方盤後為準），不會一檔一檔請求。
 - 按 **⚡ 載入三大法人／融資融券／集保籌碼雷達** 後，同一位置改為完整的 **⚡ 第一手異動與籌碼雷達**：
@@ -3215,11 +3248,13 @@ USER_MANUAL: list[tuple[str, str]] = [
     多空狀態光條的金色（中性）也固定不變。
   - 選擇記在網址參數 `ui`（自訂時另有 `ubg`、`uac`，不含 #），重新整理或加入書籤都會保留；網址中的顏色只接受 6 碼色碼，其他值自動改回預設。
   - ☕ 黑金暖米雙拼另外把 Streamlit 內建的淺色元件全部轉為深可可暖灰底＋燕麥米字：表格（以濾鏡轉成暖灰深底）、
-    提示框（左側色條區分資訊金／成功綠／警告橘／錯誤紅）、徽章、下拉選單彈窗、表格工具列；連結改為香檳金色，選中的單選圈圈改為強調色。
+    提示框（改為下述深暖琥珀炭底）、徽章、下拉選單彈窗、表格工具列；連結改為香檳金色，選中的單選圈圈改為強調色。
     此主題的多空光條與漲跌膠囊使用沉穩紅綠；K 線等 Plotly 圖表的紅綠線色不變。
   - 🌌 彭博極夜黑、🌊 深海量化藍與深色的自訂調色盤：若仍有 Streamlit 互動表格（`st.dataframe`），以反相濾鏡轉為深底亮字
     （紅綠仍保留色相）、工具列同步深色；☀️ 亮白與淺色自訂調色盤維持原本的淺色。目前全站資料表格皆已改為下述 HTML 表格。
-    提示框（成功／警告／錯誤）在這些配色下仍由 Streamlit 內建主題決定底色，但文字一律清楚可讀。
+    提示框（含首頁「⚠️ 內部人申報賣股預警」）在所有深色配色（☕ 黑金暖米、🌌 極夜黑、🌊 深海藍、深色自訂）一律改為低眩光的
+    **深暖琥珀炭底**（琥珀色 12% 透明底＋35% 透明細框，文字燕麥米白 #F5EFE6），不再於黑底中跳出刺眼亮色長條；
+    左側色條仍區分資訊金／成功綠／警告橘／錯誤紅。☀️ 亮白與淺色自訂調色盤維持 Streamlit 原本的提示框。
   - 個股工作區「🎯 量化技術面買賣點分析」的**評分依據**改為跟著配色的 HTML 表格（卡片底色、細邊框、次要文字色表頭），
     欄名隨閱讀風格切換（白話：看什麼／現在狀況／加減分；專業：評分因子／訊號狀態／分數貢獻），正分紅、負分綠、0 中性。
     表格採無外框、無垂直格線的現代設計，只保留柔和的水平分隔線（表頭線較明顯）；使用手冊等 Markdown 表格也套用同樣樣式。
@@ -4399,7 +4434,7 @@ def render_home_quotes(targets: list[str], watch: list[str]) -> None:
 
 
 def render_home_radar(targets: list[str], watch: list[str]) -> None:
-    """首頁最上方：持股（無持股時為自選股）的籌碼／量能一覽，加上持股與自選股的內部人申報預警。"""
+    """首頁 AI 戰情諮詢下方：持股（無持股時為自選股）的籌碼／量能一覽，加上持股與自選股的內部人申報預警。"""
     with st.container(key="tw_card_radar_home"):
         card_title("⚡ 第一手異動與籌碼雷達")
         render_insider_alerts(targets + watch)
@@ -4987,10 +5022,415 @@ def render_home_digest(symbols: list[str], material: dict[str, list[dict]], titl
                f"最多彙整 {DIGEST_MAX_STOCKS} 檔，新聞約 15 分鐘更新。")
 
 
+# =====================================================================
+# 🏠 首頁最上方：🤖 AI 戰情諮詢對話框（唯一一個自然語言輸入框，幕後自動路由）
+# 載入首頁時不呼叫 AI、不抓額外資料；按下「🚀 立即諮詢分析」才辨識股票、帶入數據與精算。
+# =====================================================================
+CONSULT_MAX_STOCKS = 3
+CONSULT_NUM = r"\d+(?:,\d{3})*(?:\.\d+)?"
+CONSULT_SELL_KW = ("止損", "停損", "停利", "止盈", "賣出", "賣掉", "出清", "出場", "賣")
+CONSULT_BUY_KW = ("買回", "接回", "回補", "買進", "買入", "再買", "攤平", "加碼", "承接", "買")
+CONSULT_DIP_KW = ("跌到", "跌至", "跌回", "回到", "回測", "拉回到", "拉回", "低點")
+CONSULT_SYSTEM = """你是台股戰情諮詢顧問，只能根據使用者提供的「問題、持倉、行情籌碼數據、官方重訊與內部人申報、程式精算結果」回答。
+嚴格規則：
+1. 所有金額、股數、回本價一律直接引用【程式精算結果】，嚴禁自行心算或推算新的數字；資料沒有的就說「資料不足」。
+2. 不可捏造清單以外的新聞、事件、財測或價位；支撐壓力與停損價只能引用提供的數值。
+3. 判斷消息真偽時，以官方重訊、三大法人買賣超、量能與內部人申報（第一手）為主，媒體新聞為輔。
+請用 Markdown 依序輸出以下四段（標題照抄），全文精簡、每段 2～4 點：
+### 📖 白話直白解讀
+（這則訊息或這個操作劇本到底在講什麼、精算結果一眼看懂）
+### 🎭 情報真偽鑑定
+（判斷是誘餌陷阱、洗盤假利空、順風車或真警訊；若是操作劇本，評估成功條件、踏空風險與稅費成本）
+### 🛡️ 行動與風控重點
+（結合持倉均價、支撐壓力與停損參考價，給出警覺點、離場價位或分批買入重點）
+### 👀 接下來 3 天關鍵觀察指標
+（2～4 個具體可觀察的指標）
+最後一行加上：「以上僅供研究參考，不構成投資建議。」"""
+CONSULT_BULL = ("營收創新高", "創新高", "庫藏股", "買回庫藏", "法說會", "調升", "上修", "獲利成長", "接單", "訂單",
+                "擴產", "配息", "增加股利", "取得專利", "策略聯盟", "得標", "轉虧為盈")
+CONSULT_BEAR = ("處分", "減資", "虧損", "下修", "停工", "火災", "違約", "注意股", "處置", "全額交割", "申報轉讓",
+                "賣股", "裁罰", "訴訟", "跳票", "下市", "掏空", "衰退", "減少")
+
+
+def consult_universe() -> dict[str, str]:
+    """可辨識的股票：持倉＋自選股＋常用股＋官方盤後全市場（代號 → 中文簡稱）。"""
+    names = {s: n for s, n in COMMON_STOCKS.items()}
+    for sym, q in official_daily().items():
+        if q.get("name"):
+            names.setdefault(sym, q["name"])
+    for sym in [*st.session_state.positions, *st.session_state.watchlist]:
+        names.setdefault(sym, load_name(sym))
+    return names
+
+
+def consult_parse(question: str) -> dict:
+    """從自然語言問題解析：提到的股票、賣出價、買回價、張數／股數（價位以前後文的關鍵字判斷）。"""
+    q = question.replace("＄", "").replace("$", "")
+    sell = buy = shares = None
+    used: list[tuple[int, int]] = []
+    if m := re.search(rf"({CONSULT_NUM})\s*張", q):
+        shares, used = int(float(m.group(1).replace(",", "")) * 1000), [m.span()]
+    elif m := re.search(r"(\d[\d,]*)\s*股(?!價|票|東|利|息)", q):
+        shares, used = int(m.group(1).replace(",", "")), [m.span()]
+    for m in re.finditer(CONSULT_NUM, q):
+        if any(a <= m.start() < b for a, b in used):
+            continue
+        after, before = q[m.end():m.end() + 8], q[max(0, m.start() - 6):m.start()]
+        if re.match(r"\s*(?:%|％|天|日|月|年|檔|次|倍|成)", after):
+            continue
+        a_txt = re.sub(r"^\s*(?:元|塊)?\s*", "", after)
+        kind = None
+        if any(a_txt.lstrip("附近左右時就先再").startswith(k) for k in CONSULT_SELL_KW):
+            kind = "sell"
+        elif any(a_txt.lstrip("附近左右時就先再").startswith(k) for k in CONSULT_BUY_KW):
+            kind = "buy"
+        elif any(k in before for k in CONSULT_DIP_KW):
+            kind = "buy"
+        elif any(before.rstrip(" 在於用以價").endswith(k) for k in CONSULT_BUY_KW):
+            kind = "buy"
+        elif any(before.rstrip(" 在於用以價").endswith(k) for k in CONSULT_SELL_KW):
+            kind = "sell"
+        if not kind:
+            continue
+        v = float(m.group(0).replace(",", ""))
+        if v <= 0:
+            continue
+        if kind == "sell" and sell is None:
+            sell = v
+        elif kind == "buy" and buy is None:
+            buy = v
+        used.append(m.span())
+    rest = "".join(" " if any(a <= i < b for a, b in used) else ch for i, ch in enumerate(q))
+    universe = consult_universe()
+    found: list[str] = []
+    for code in re.findall(r"(?<![\d.])(\d{4,6}[A-Z]?)(?![\d.])", rest.upper()):
+        for sym in (f"{code}.TW", f"{code}.TWO"):
+            if sym in universe and sym not in found:
+                found.append(sym)
+                break
+    taken = rest
+    for sym, name in sorted(universe.items(), key=lambda kv: -len(kv[1] or "")):
+        if name and len(name) >= 2 and name in taken and sym not in found:
+            found.append(sym)
+            taken = taken.replace(name, " ")
+    return {"symbols": found[:CONSULT_MAX_STOCKS], "sell": sell, "buy": buy, "shares": shares}
+
+
+def consult_breakeven(symbol: str, shares: int, cash: float, basis: float, rule: dict) -> float | None:
+    """總資產回本價：股價漲到多少時「賣出 shares 股的實拿現金＋手上現金」≥ 原始投入成本（含手續費與證交稅）。"""
+    if shares <= 0 or basis <= 0:
+        return None
+    if cash >= basis:
+        return 0.0
+    lo, hi = 0.0, max(basis / shares * 3, 1.0)
+    while trade_sell(symbol, 0, shares, hi, rule)["net_in"] + cash < basis:
+        hi *= 2
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if trade_sell(symbol, 0, shares, mid, rule)["net_in"] + cash >= basis:
+            hi = mid
+        else:
+            lo = mid
+    return math.ceil(hi * 100) / 100
+
+
+def consult_max_rebuy_price(n: int, cash: float, rule: dict) -> float | None:
+    """實拿現金 cash 要買回 n 股（含手續費），買回價最高可以是多少。"""
+    if n <= 0 or cash <= 0:
+        return None
+    lo, hi = 0.0, cash / n
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if buy_cash_needed(n, mid, rule)[0] <= cash:
+            lo = mid
+        else:
+            hi = mid
+    return math.floor(lo * 100) / 100
+
+
+def consult_scenario(symbol: str, price: float | None, hold: dict | None, req: dict, rule: dict) -> dict | None:
+    """Python 精算：賣出（止損／停利）→ 低點用實拿現金買回／攤平。所有數字由程式算好，AI 只能引用。"""
+    sell, buy = req.get("sell"), req.get("buy")
+    if not sell and not buy:
+        return None
+    h_sh = int((hold or {}).get("shares") or 0)
+    cost = float((hold or {}).get("cost") or 0)
+    n = req.get("shares") or h_sh or 1000
+    assumed = not req.get("shares") and not h_sh
+    out = {"symbol": symbol, "n": n, "assumed_lot": assumed, "cost": cost or None, "price": price, "rows": []}
+    rows = out["rows"]
+    if sell:
+        s = trade_sell(symbol, cost or sell, n, sell, rule)
+        out["sell"] = s
+        rows += [("賣出", f"{n:,} 股 × {sell:,.2f} 元，成交金額 {s['amount']:,} 元"),
+                 ("賣出手續費／證交稅", f"{s['fee']:,} 元／{s['tax']:,} 元（稅率 {s['tax_rate'] * 100:.1f}%）"),
+                 ("賣出實拿現金", f"{s['net_in']:,} 元")]
+        if cost:
+            rows.append(("已實現淨損益", f"{s['pnl']:+,} 元（{s['pct']:+.2f}%）"))
+        if s["rebate"]:
+            rows.append(("次月退傭（未計入實拿）", f"{s['rebate']:,} 元"))
+        same = consult_max_rebuy_price(n, s["net_in"], rule)
+        if same:
+            out["same_price"] = same
+            rows.append(("買回原股數的最高價", f"{same:,.2f} 元（買回價要 ≤ 此價，才能用實拿現金買回同樣 {n:,} 股）"))
+        if buy:
+            m = max_buy_shares(s["net_in"], buy, rule)
+            total, bfee = buy_cash_needed(m, buy, rule) if m else (0, 0)
+            left = s["net_in"] - total
+            out.update(rebuy=m, rebuy_total=total, left=left)
+            rows += [("低點買回", f"{buy:,.2f} 元可買 {m:,} 股（含手續費 {bfee:,} 元，共 {total:,} 元），剩餘現金 {left:,} 元"),
+                     ("股數變化", f"{m - n:+,} 股（{n:,} → {m:,}）")]
+            if cost:
+                basis = _round(n * cost)
+                old_be, new_be = consult_breakeven(symbol, n, 0, basis, rule), consult_breakeven(symbol, m, left, basis, rule)
+                out.update(old_be=old_be, new_be=new_be)
+                if old_be and new_be is not None:
+                    rows.append(("總資產回本價", f"{old_be:,.2f} → {new_be:,.2f} 元（{new_be - old_be:+,.2f}；"
+                                               f"含賣出手續費與證交稅，原始投入 {basis:,} 元）"))
+            keep_b = trade_sell(symbol, 0, n, buy, rule)["net_in"]
+            swap_b = (trade_sell(symbol, 0, m, buy, rule)["net_in"] if m else 0) + left
+            out["diff_dip"] = swap_b - keep_b
+            gap = swap_b - keep_b
+            rows.append(("真的跌到買回價時", f"換手比續抱{'多' if gap >= 0 else '少'} {abs(gap):,} 元（以買回價全部賣出的實拿現金比較）"))
+            if price:
+                keep_now = trade_sell(symbol, 0, n, price, rule)["net_in"]
+                out["miss"] = s["net_in"] - keep_now
+                miss = s["net_in"] - keep_now
+                rows.append(("沒跌到就反彈回現價時（踏空）",
+                             f"只剩現金 {s['net_in']:,} 元，比續抱{'多' if miss >= 0 else '少'} {abs(miss):,} 元（現價 {price:,.2f}）"))
+    elif buy:
+        m = req.get("shares") or 1000
+        total, bfee = buy_cash_needed(m, buy, rule)
+        rows.append(("買入", f"{m:,} 股 × {buy:,.2f} 元，含手續費 {bfee:,} 元，共需 {total:,} 元"))
+        cash = float(st.session_state.get("cash", 0) or 0)
+        if cash:
+            rows.append(("可用現金", f"{cash:,.0f} 元（{'足夠' if cash >= total else f'不足 {total - cash:,.0f} 元'}）"))
+        if h_sh and cost:
+            nb = trade_buy({"shares": h_sh, "cost": cost}, m, buy, rule)
+            be = consult_breakeven(symbol, nb["shares"], 0, _round(nb["shares"] * nb["cost"]), rule)
+            out.update(new_avg=nb["cost"], new_be=be)
+            rows.append(("攤平後均價", f"{cost:,.2f} → {nb['cost']:,.2f} 元（{h_sh:,} → {nb['shares']:,} 股）"))
+            if be:
+                rows.append(("攤平後回本價", f"{be:,.2f} 元（含賣出手續費與證交稅）"))
+        out["buy_only"] = {"n": m, "total": total}
+    if assumed:
+        rows.insert(0, ("試算股數", "未持有且未指定張數，以 1 張（1,000 股）試算"))
+    return out
+
+
+def consult_stock(symbol: str) -> dict:
+    """單檔戰情：現價、持倉、支撐壓力、技術評分、三大法人、重訊與內部人申報（皆沿用既有快取）。"""
+    name = load_name(symbol)
+    rt = mis_quotes([symbol]).get(symbol) or {}
+    price = rt.get("price") or (batch_quotes(quote_key([symbol])).get(symbol) or {}).get("close")
+    info = {"symbol": symbol, "name": name, "price": price, "hold": None, "tech": None, "fd": None, "block": ""}
+    pos = st.session_state.positions.get(symbol) or {}
+    if int(pos.get("shares") or 0) > 0:
+        h = {"shares": int(pos["shares"]), "cost": float(pos.get("cost") or 0)}
+        if price and h["cost"]:
+            s = trade_sell(symbol, h["cost"], h["shares"], price, fee_rule())
+            h.update(net=s["pnl"], pct=s["pct"])
+            h["be"] = consult_breakeven(symbol, h["shares"], 0, s["basis"], fee_rule())
+        info["hold"] = h
+    try:
+        df = _load_full_history(symbol)
+        if not df.empty and len(df) >= 60:
+            last = df.iloc[-1]
+            sup, res = float(df["Low"].iloc[-20:].min()), float(df["High"].iloc[-20:].max())
+            info["tech"] = {"support": sup, "resistance": res, "stop": sup * 0.97, "ma20": float(last["MA20"]),
+                            "ma60": float(last["MA60"]), "rsi": float(last["RSI"]), "score": score_signals(df)[0]}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        info["fd"] = firsthand_data(symbol)
+        info["block"] = firsthand_block(symbol, name, info["fd"])
+    except Exception:  # noqa: BLE001
+        pass
+    return info
+
+
+def consult_calc_md(calc: dict | None) -> str:
+    if not calc:
+        return ""
+    name = load_name(calc["symbol"])
+    lines = [f"**🧮 程式精算｜{md_escape(name)}（{calc['symbol']}）**　券商：{md_escape(fee_rule()['label'])}", "",
+             "| 項目 | 結果 |", "|---|---|"]
+    lines += [f"| {k} | {md_escape(v)} |" for k, v in calc["rows"]]
+    return "\n".join(lines)
+
+
+def consult_prompt(question: str, stocks: list[dict], calc: dict | None, auto: bool) -> str:
+    rule = fee_rule()
+    out = [f"【使用者問題】\n{question}", "",
+           f"【交易成本設定】券商 {rule['label']}；手續費牌告 0.1425%、證交稅股票 0.3%／ETF 0.1%。"]
+    if auto:
+        out.append("（問題沒有點名股票，以下為使用者的持倉／自選股）")
+    for s in stocks:
+        out.append(f"\n【{s['name']}（{s['symbol']}）】")
+        out.append(f"- 現價：{s['price']:,.2f} 元" if s["price"] else "- 現價：暫無")
+        if h := s["hold"]:
+            line = f"- 💼 持有 {h['shares']:,} 股、買入均價 {h['cost']:,.2f} 元"
+            if "net" in h:
+                line += f"，預估淨損益 {h['net']:+,} 元（{h['pct']:+.2f}%），回本價 {h['be']:,.2f} 元" if h.get("be") else ""
+            out.append(line)
+        else:
+            out.append("- 尚未持有")
+        if t := s["tech"]:
+            out.append(f"- 近 20 日支撐 {t['support']:,.2f}／壓力 {t['resistance']:,.2f}；停損參考（支撐 × 0.97）{t['stop']:,.2f}；"
+                       f"MA20 {t['ma20']:,.2f}、MA60 {t['ma60']:,.2f}、RSI {t['rsi']:.1f}；技術評分 {t['score']}／100")
+        if s["block"]:
+            out.append(s["block"])
+    if calc:
+        out.append("\n【程式精算結果（只能引用，不可自行計算）】")
+        out += [f"- {k}：{v}" for k, v in calc["rows"]]
+    return "\n".join(out)
+
+
+def consult_tone(stock: dict) -> tuple[int, int, list[str]]:
+    """本地規則：消息面（重訊／內部人關鍵字）與籌碼面（三大法人）方向。"""
+    fd = stock.get("fd") or {}
+    titles = [m["title"] for m in fd.get("material", [])] + [fh.insider_text(i) for i in fd.get("insider", [])]
+    news = sum(any(k in t for k in CONSULT_BULL) for t in titles) - sum(any(k in t for k in CONSULT_BEAR) for t in titles)
+    ins = fd.get("insti") or {}
+    flow = (ins.get("total_nd") or 0)
+    return news, flow, titles
+
+
+def consult_local(question: str, stocks: list[dict], calc: dict | None, auto: bool) -> str:
+    """沒有 AI 金鑰或 AI 失敗時的本地規則四段回覆（只用程式數據與關鍵字規則）。"""
+    plain = lang_mode() == "plain"
+    a, b, c, d = [], [], [], []
+    if auto and stocks:
+        a.append("問題沒有點名股票，以下以你的持倉／自選股為主。")
+    if calc:
+        rows = dict(calc["rows"])
+        if "賣出實拿現金" in rows:
+            a.append(f"照你的劇本賣出，扣完手續費與證交稅實拿 **{md_escape(rows['賣出實拿現金'])}**。")
+        if "股數變化" in rows:
+            a.append(f"低點買回後股數變化：{md_escape(rows['股數變化'])}"
+                     + (f"；總資產回本價 {md_escape(rows['總資產回本價'])}" if "總資產回本價" in rows else "") + "。")
+        if "攤平後均價" in rows:
+            a.append(f"攤平後均價：{md_escape(rows['攤平後均價'])}。")
+        if calc.get("same_price"):
+            b.append(f"這趟來回要成功，買回價必須 ≤ **{calc['same_price']:,.2f} 元**才能買回原本股數；"
+                     "高於這個價就等於白繳手續費與證交稅。")
+        if calc.get("miss") is not None and calc["miss"] < 0:
+            b.append(f"踏空風險：如果沒跌到買回價就反彈回現價，你會比續抱少 **{abs(calc['miss']):,} 元**。")
+    for s in stocks:
+        news, flow, titles = consult_tone(s)
+        nm = md_escape(s["name"])
+        if titles:
+            a.append(f"**{nm}** 近期第一手訊息：" + "；".join(md_escape(t) for t in titles[:2]))
+        if titles:
+            if news > 0 and flow < 0:
+                b.append(f"**{nm}**：消息偏利多、但法人近期賣超 {abs(flow):,} 張 → ⚠️ 可能是「{t_label('利多出貨的誘餌', '利多出貨（誘多）')}」，別追高。")
+            elif news < 0 and flow > 0:
+                b.append(f"**{nm}**：消息偏利空、但法人近期買超 {flow:,} 張 → 可能是「{t_label('嚇人的假利空（洗盤）', '洗盤型假利空')}」，先觀察支撐。")
+            elif news > 0 and flow > 0:
+                b.append(f"**{nm}**：消息與法人同向偏多（買超 {flow:,} 張）→ 比較像「順風車」，仍要守停損。")
+            elif news < 0:
+                b.append(f"**{nm}**：消息偏利空" + (f"、法人也賣超 {abs(flow):,} 張" if flow < 0 else "") + " → 屬「真警訊」，提高警覺。")
+            else:
+                b.append(f"**{nm}**：訊息屬例行公告或方向不明，以籌碼與價格反應為準。")
+        if t := s["tech"]:
+            px = s["price"]
+            where = ("跌破停損參考價" if px and px < t["stop"] else "在支撐之上" if px and px >= t["support"] else "接近支撐")
+            c.append(f"**{nm}**：支撐 {t['support']:,.2f}、壓力 {t['resistance']:,.2f}，"
+                     f"停損參考 **{t['stop']:,.2f}**；目前{where}，技術評分 {t['score']}／100。")
+        if h := s["hold"]:
+            if h.get("be"):
+                c.append(f"**{nm}**：持有 {h['shares']:,} 股、均價 {h['cost']:,.2f}，"
+                         f"扣稅費後回本價 {h['be']:,.2f}，目前預估 {h.get('net', 0):+,} 元。")
+        d.append(f"**{nm}**：三大法人是否連續同向買賣超（近期合計 {flow:+,} 張）")
+    if not b:
+        b.append("目前沒有足夠的第一手訊息可判斷真偽，以法人動向與價格是否守住支撐為準。")
+    if not c:
+        c.append("缺少日 K 資料，請到「🔍 個股深度分析」確認支撐壓力後再行動。")
+    d += ["成交量是否放大（量比 > 1.5）且方向與消息一致", "收盤是否守住 MA20 與近 20 日支撐"]
+    if not a:
+        a.append("沒有辨識到股票或價位；可以寫股票名稱／代號，例如「華通 120 元停損、跌到 105 元買回會怎樣」。")
+    sec = [("### 📖 白話直白解讀", a), ("### 🎭 情報真偽鑑定", b), ("### 🛡️ 行動與風控重點", c),
+           ("### 👀 接下來 3 天關鍵觀察指標", d[:4])]
+    body = "\n".join(f"{h}\n" + "\n".join(f"- {x}" for x in xs) for h, xs in sec)
+    tip = "（本地規則整理：只用程式數據與關鍵字判斷；填入 Gemini API Key 可得到 AI 完整解讀。）" if plain else \
+          "（本地規則引擎：關鍵字＋籌碼方向判讀，未呼叫 AI。）"
+    return body + f"\n\n{tip}\n\n以上僅供研究參考，不構成投資建議。"
+
+
+def consult_alert_text(symbols: list[str]) -> str | None:
+    """「⚡ 帶入上方預警」：取第一則內部人申報轉讓（或持股官方重訊）組成提問。"""
+    try:
+        insider = load_insider()[0]
+    except Exception:  # noqa: BLE001
+        insider = {}
+    for sym in dict.fromkeys(symbols):
+        if items := insider.get(sym.split(".")[0]):
+            return (f"{load_name(sym)}（{sym.split('.')[0]}）{fh.insider_text(items[0])}。"
+                    "這是誘餌還是順風車？我該警覺離場還是可以買入？")
+    return None
+
+
+def run_consult(question: str) -> None:
+    req = consult_parse(question)
+    positions = [s for s, p in st.session_state.positions.items() if p.get("shares", 0) > 0]
+    syms, auto = req["symbols"], not req["symbols"]
+    if auto:
+        syms = (positions or list(st.session_state.watchlist))[:CONSULT_MAX_STOCKS]
+    stocks = [consult_stock(s) for s in syms]
+    calc = None
+    if stocks and (req["sell"] or req["buy"]):
+        s0 = stocks[0]
+        calc = consult_scenario(s0["symbol"], s0["price"], s0["hold"], req, fee_rule())
+    text, how = None, "local"
+    if api_key:
+        try:
+            text = call_gemini_with_fallback(consult_prompt(question, stocks, calc, auto), CONSULT_SYSTEM, temperature=0.3)
+            how = "ai"
+        except Exception as e:  # noqa: BLE001
+            st.warning(f"AI 分析失敗，改用本地規則回覆：{str(e)[:200]}")
+    st.session_state["consult_res"] = {
+        "q": question, "how": how, "text": text or consult_local(question, stocks, calc, auto),
+        "calc": consult_calc_md(calc), "names": [f"{s['name']}（{s['symbol']}）" for s in stocks], "auto": auto,
+        "lang": lang_mode()}
+
+
+def render_consult(symbols: list[str]) -> None:
+    """🤖 AI 戰情諮詢對話框：唯一輸入框＋立即諮詢按鈕；有預警時多一顆「⚡ 帶入上方預警」快捷鈕。"""
+    with st.container(key="tw_card_consult", border=True):
+        card_title("🤖 AI 戰情諮詢")
+        alert = consult_alert_text(symbols) if symbols else None
+        st.text_area("用一句話問任何問題", key="consult_q", height=90, label_visibility="collapsed",
+                     placeholder="例：華通內部人申報賣股是誘餌還是順風車？／我 120 元停損賣出、跌到 105 元再買回會怎樣？")
+        cols = st.columns([3, 1] if alert else [1])
+        go = cols[0].button("🚀 立即諮詢分析", type="primary", key="btn_consult", width="stretch")
+        if alert:
+            cols[1].button("⚡ 帶入上方預警", key="btn_consult_alert", width="stretch",
+                           on_click=lambda: st.session_state.update(consult_q=alert),
+                           help="把內部人申報賣股預警帶入輸入框，可再自行修改。")
+        q = (st.session_state.get("consult_q") or "").strip()
+        if go:
+            if not q:
+                st.warning("請先輸入問題。")
+            else:
+                with st.spinner("辨識股票、帶入持倉與籌碼、精算稅費中…（使用 AI 約需 10–40 秒）"):
+                    run_consult(q[:1000])
+        res = st.session_state.get("consult_res")
+        if res and res["q"] == q[:1000]:
+            if res["names"]:
+                st.caption(("未點名股票，自動帶入：" if res["auto"] else "分析標的：") + "、".join(res["names"]))
+            if res["calc"]:
+                st.markdown(res["calc"])
+            st.markdown(res["text"].replace("$", r"\$") if res["how"] == "ai" else res["text"])
+            if res["how"] == "local":
+                st.caption("ℹ️ 以本地規則整理（未呼叫 AI）。")
+        st.caption("按下才分析，不拖慢首頁。價位、股數與回本價由程式依目前券商手續費與證交稅精算，AI 只負責解讀。")
+
+
 def page_home() -> None:
     st.title("🏠 個人投資戰情室")
     positions = {s: p for s, p in st.session_state.positions.items() if p.get("shares", 0) > 0}
     watch = st.session_state.watchlist
+    render_consult([*positions, *watch])  # 🤖 AI 戰情諮詢（首頁最上方唯一對話框；按下才分析）
     live = live_toggle("live_home")
     run_live(home_live_block, live, positions, list(watch))
     if not positions:  # 沒有持股：情報總結改看自選股，按下才載入（維持首頁秒開）
