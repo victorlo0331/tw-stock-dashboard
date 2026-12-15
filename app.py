@@ -2203,6 +2203,24 @@ def trade_msg(prefix: str, kind: str, text: str) -> None:
     st.toast(text, icon="✅" if kind == "success" else "⚠️")
 
 
+def fill_price(key: str, symbol: str, kind: str) -> None:
+    """記帳表單「🎯 帶入即時價／💰 帶入成本價」：只填入大於 0 的有效價格，抓不到時保留原值並提示。"""
+    price = None
+    try:
+        if kind == "live":
+            price = (mis_quotes([symbol]).get(symbol) or {}).get("price") or \
+                (batch_quotes(quote_key([symbol])).get(symbol) or {}).get("close")
+        else:
+            price = (st.session_state.positions.get(symbol) or {}).get("cost")
+        price = float(price) if price is not None else None
+    except Exception:  # noqa: BLE001
+        price = None
+    if price and price > 0 and math.isfinite(price):
+        st.session_state[key] = round(min(price, 999999.0), 2)
+    else:
+        st.toast("⚠️ 暫時抓不到即時價" if kind == "live" else "⚠️ 這檔沒有持倉成本可帶入")
+
+
 def fill_all_shares(key: str, symbol: str) -> None:
     """「一鍵填入全部股數」：賣出股數＝目前持有股數。"""
     st.session_state[key] = int(st.session_state.positions.get(symbol, {}).get("shares", 0))
@@ -2292,6 +2310,11 @@ def render_trade_panel(prefix: str, side: str, symbols: list[str] | None = None,
                         help="1000 股 = 1 張；零股直接輸入股數。")
         c2.number_input(f"{'買入' if buy else '賣出'}成交單價（元）", key=f"{k}_px", min_value=0.0, max_value=999999.0,
                         step=0.5, format="%.2f")
+        f1, f2 = (st.container(), st.container()) if prefix == "sb" else st.columns(2)
+        f1.form_submit_button("🎯 帶入即時價", on_click=fill_price, args=(f"{k}_px", sym, "live"), width="stretch",
+                              help="填入證交所 MIS 即時成交價（查無時用最新收盤）")
+        f2.form_submit_button("💰 帶入成本價", on_click=fill_price, args=(f"{k}_px", sym, "cost"), width="stretch",
+                              disabled=not p, help="填入目前持倉均價（沒有持倉時無法使用）")
         st.checkbox("同時從可用現金扣除買入總金額（含所選券商手續費）" if buy
                     else f"將賣出淨入帳金額（已扣手續費與 {tax} 證交稅）加回可用現金", value=True, key=f"{k}_cash")
         if buy:
@@ -3394,6 +3417,8 @@ USER_MANUAL: list[tuple[str, str]] = [
   - **新均價＝（原股數 × 原均價＋本筆成交金額＋買進手續費）÷ 新總股數**（均價含買進手續費，與券商 APP 一致）；還沒有持倉的股票會新增一筆持倉。
   - 勾選「同時從可用現金扣除…」（預設勾選）時，可用現金減去本筆總金額；現金不足仍會照常記帳，可用現金歸零並提示不足金額。
 - 🔴 **賣出（減碼／清倉）**：只列出有持倉的股票並顯示目前持有股數；可按「一鍵填入全部股數」，輸入成交單價後按「確認賣出記帳」。
+- 買入與賣出表單都有 **🎯 帶入即時價**（證交所 MIS 即時成交價，查無時用最新收盤）與 **💰 帶入成本價**（目前持倉均價，沒有持倉時按鈕停用）；
+  只會填入大於 0 的有效價格，抓不到時保留原本輸入並跳出提示。側邊欄為上下排列，個股頁快速記帳為左右並排。
   - **淨入帳＝成交金額 − 實收手續費 − 證交稅**（股票 0.3%、ETF 0.1%，無條件捨去）；
     **已實現淨損益＝淨入帳 − 賣出股數 × 均價**，報酬率以「賣出股數 × 均價」為分母，記帳後以提示框顯示，並另列次月預估退傭（不計入淨入帳）。
   - 剩餘股數維持原均價；全部賣出時自動移除這筆持倉（股票仍留在自選股）。
@@ -3510,11 +3535,18 @@ USER_MANUAL: list[tuple[str, str]] = [
     ("7️⃣ 第一手情報源判讀（重訊＋籌碼＋爆量）", """
 媒體新聞通常比股價慢半拍，系統另外直接串接官方第一手資料，在 **🏠 首頁**（按「⚡ 載入三大法人／融資融券／集保籌碼雷達」後顯示）
 與 **📈 個股深度分析工作區** 最上方的
-**⚡ 第一手異動與籌碼雷達**（個股工作區）以 4 張儀表卡呈現，頂部光條讓多空 1 秒判讀：
+**⚡ 第一手異動與籌碼雷達**（個股工作區）以 5 張儀表卡呈現，頂部光條讓多空 1 秒判讀：
 - 🏦 **三大法人買賣超**：外資、投信最新一日（大字）與近 5 日累計；外資＋投信當日合計 > 0 為偏多（紅）、< 0 偏空（綠）、0 中性（金）。
 - ⚡ **即時量價**：MIS 成交價、漲跌幅膠囊、量比與今日／均量張數；🔥 爆量上漲為偏多，否則依漲跌判斷。
 - 💳 **資券槓桿**（卡片標題：白話版「⚡ 散戶槓桿與軋空雷達」／專業版「⚡ 融資融券餘額與券資比動能」）：券資比（大字）、融資／融券餘額與近 3 日增減；🔥 主力潛在軋空為偏多、⚠️ 斷頭風險為偏空，其餘中性。
 - 📦 **週集保千張大戶**（卡片標題：白話版「🐋 大戶 vs 散戶籌碼動向」／專業版「🐋 週集保千張大戶持股集中度」）：千張大戶持股比（大字）與週變化、散戶持股比；🔥 主力集中沉澱為偏多、⚠️ 大戶棄船為偏空，其餘中性。
+- 💳 **外資借券賣出動能**（卡片標題：白話版「💳 外資借券放空力道」／專業版「💳 外資借券賣出動能」）：借券賣出餘額（大字）、
+  **當日借券賣出占比＝當日借券賣出張數 ÷ 當日總成交張數 × 100**、近 3 日餘額增減與
+  **3 日增幅＝近 3 日借券賣出餘額增加張數 ÷ 股本張數 × 100**（股本張數以實收資本額 ÷ 面額 10 元估算，面額不是 10 元的公司會有誤差）。
+  🚨 **借券壓頂**（偏空）：餘額**連續 3 日增加**，且占比 > 5% 或 3 日增幅 > 0.5%；
+  🔥 **借券強勢回補**（偏多）：餘額**連續 3 日減少**、3 日合計減少 > 3%，且收盤站上 MA20。
+  資料來源為證交所 TWT93U／櫃買「信用額度總量管制餘額表」（全市場一張表各股共用；歷史日快取 24 小時、當日 30 分鐘重查），
+  當日晚間公布前自動用最近一個已公布的交易日；不在表中的標的顯示「非借券標的」。首頁籌碼雷達表另有「借券餘額(3日變化,張)」欄與 🚨／🔥 訊號。
 - 任一項查無資料時，該卡顯示「—」與原因（中性金色），其餘照常顯示。官方重訊、內部人申報預警與資料來源說明列在儀表卡下方。
 
 **⚡ 第一手異動與籌碼雷達** 優先顯示：
@@ -3578,6 +3610,7 @@ GitHub 尖峰時偶爾會**整個略過**排程，所以另設兩班備援：**�
 **戰報內容**
 - 每檔收盤價與漲跌、成交張數與量比（證交所 MIS）、三大法人最新買賣超（T86／櫃買）、當日官方重訊、內部人申報轉讓，
   以及最近 4 個交易日的融資融券（融資餘額、券資比、🔥 主力潛在軋空／⚠️ 融資斷頭風險訊號，規則同第 7️⃣ 節）。
+  另含最近 4 個交易日的借券賣出餘額（🚨 借券壓頂／🔥 借券強勢回補，列入規則引擎警示與數據總表的異動訊號）。
 - 每封信固定有「📌 今日 3 大重點」「🚨 第一手情報警示」與**每一檔**的今日表現與籌碼、明日判斷、買賣點與停損止盈參考，優先由 Gemini AI 撰寫（只能引用提供的數字）。
 - **AI 忙碌時會耐心重試**：依序輪換 `gemini-2.5-flash` → `gemini-3.5-flash` → `gemini-3.5-flash-lite` → `gemini-2.5-flash-lite`，
   每次失敗等 15 秒再換下一個，最多輪 2 圈、每批約 4 分鐘；金鑰錯誤或模型已下架則不等待，直接換下一個。
@@ -3586,7 +3619,7 @@ GitHub 尖峰時偶爾會**整個略過**排程，所以另設兩班備援：**�
 - **AI 沒回應也有完整內容**：改由**本地量化規則引擎**依官方數據產生同樣結構的戰報；AI 只漏寫某幾檔時，也只補那幾檔。
   信件開頭會註明這次由哪個 AI 模型或規則引擎產生。
 - **規則引擎的多空計分**：收盤站上／跌破 MA20、站上／跌破 MA60、MA5 高於／低於 MA20、三大法人買超／賣超、量比 > 1.8 的上漲／下跌，各 ±1 分；
-  潛在軋空 +1、內部人申報轉讓 −1、融資斷頭風險 −2。**≥ 2 分偏多、≤ −2 分偏空，其餘觀望**。
+  潛在軋空 +1、內部人申報轉讓 −1、融資斷頭風險 −2、🚨 借券壓頂 −2、🔥 借券強勢回補 +1（規則同第 7️⃣ 節）。**≥ 2 分偏多、≤ −2 分偏空，其餘觀望**。
 - **規則引擎的持倉建議**（由上而下，符合即採用）：
   跌破「前 20 日低點（不含當日）× 0.97」，或跌破該低點且虧損又偏空 → **停損出場**；
   跌破該低點但仍獲利、獲利且距 20 日壓力 2% 以內、或獲利 ≥ 20% 且跌破 MA20 → **分批止盈**；其餘 → **續抱**（報價或日 K 資料不足時也暫列續抱，並會註明）。
@@ -3963,6 +3996,54 @@ def margin_history(symbol: str, n: int = MARGIN_DAYS) -> list[tuple[str, dict]]:
     return out
 
 
+@st.cache_data(ttl=86400, max_entries=16, show_spinner=False)
+def _load_sbl_past(day: str, otc: bool) -> dict | None:
+    return fh.fetch_sbl(day, otc)  # 全市場一張表、各股共用；連線失敗會拋錯、不快取
+
+
+@st.cache_data(ttl=1800, max_entries=4, show_spinner=False)
+def _load_sbl_today(day: str, otc: bool) -> dict | None:
+    return fh.fetch_sbl(day, otc)  # 當日約晚間公布，未公布前回傳 None，30 分鐘重查
+
+
+def sbl_history(symbol: str, n: int = MARGIN_DAYS) -> list[tuple[str, dict]] | None:
+    """由新到舊最近 n 個交易日的借券賣出（當日未公布時自動用前幾個交易日）；表中沒有此代號＝非借券標的，回傳 None。"""
+    code, otc = symbol.split(".")[0], symbol.endswith(".TWO")
+    today = pd.Timestamp.now(tz=TZ).strftime("%Y%m%d")
+    out, seen = [], False
+    for day in fh.recent_weekdays(n + 7):
+        try:
+            table = (_load_sbl_today if day == today else _load_sbl_past)(day, otc)
+        except Exception:  # noqa: BLE001
+            continue
+        if not table:
+            continue
+        seen = True
+        if code not in table:
+            return None
+        out.append((day, table[code]))
+        if len(out) >= n:
+            break
+    return out if seen else []
+
+
+def sbl_summary(symbol: str, full: pd.DataFrame | None) -> dict | None:
+    """借券賣出動能；非借券標的回傳 {"na": True}，查無資料回傳 None（皆不拋錯）。"""
+    try:
+        hist = sbl_history(symbol)
+        if hist is None:
+            return {"na": True}
+        if not hist:
+            return None
+        try:
+            cap = (load_company_profiles().get(symbol.split(".")[0]) or {}).get("實收資本額億元")
+        except Exception:  # noqa: BLE001
+            cap = None
+        return fh.sbl_signal(hist, full, cap * 10000 if cap else None)  # 股本張數 ≈ 實收資本額 ÷ 面額 10 元 ÷ 1000
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def margin_summary(symbol: str, full: pd.DataFrame | None) -> dict | None:
     try:
         return fh.margin_signal(margin_history(symbol), full)
@@ -4283,6 +4364,7 @@ def firsthand_data(symbol: str, rt_map: dict[str, dict] | None = None) -> dict:
     filings = [] if mat else recent_filings(symbol, load_name(symbol))  # 當日無官方重訊 → 近 7 天公告新聞補齊
     return {"material": mat, "filings": filings, "insider": insider.get(code, []),
             "insti": insti_summary(symbol), "vol": vol, "margin": margin_summary(symbol, full), "tdcc": tdcc_summary(symbol),
+            "sbl": sbl_summary(symbol, full),
             "errors": m_err + i_err}
 
 
@@ -4291,7 +4373,8 @@ def firsthand_block(symbol: str, name: str, fd: dict | None = None) -> str:
     block = fh.firsthand_lines(name, symbol, fd["material"], fd["insti"], fd["insider"], fd["vol"], fd["filings"])
     margin = f"\n- 💳 融資融券：{fh.margin_text(fd['margin'])}" if fd.get("margin") else ""
     tdcc = f"\n- 📦 週集保：{fh.tdcc_text(fd['tdcc'])}" if fd.get("tdcc") else ""
-    return block + margin + tdcc
+    sbl = f"\n- 🧾 借券賣出：{fh.sbl_text(fd['sbl'])}" if fd.get("sbl") and not fd["sbl"].get("na") else ""
+    return block + margin + tdcc + sbl
 
 
 def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
@@ -4313,7 +4396,32 @@ def firsthand_brief(symbol: str, rt_map: dict[str, dict] | None = None) -> str:
         parts.append("融資融券：" + fh.margin_text(fd["margin"]))
     if fd.get("tdcc"):
         parts.append("週集保：" + fh.tdcc_text(fd["tdcc"]))
+    if fd.get("sbl") and not fd["sbl"].get("na"):
+        parts.append("借券賣出：" + fh.sbl_text(fd["sbl"]))
     return f"- {load_name(symbol)}（{symbol}）：" + ("｜".join(parts) or "查無第一手資料")
+
+
+def sbl_tile(b: dict | None) -> str:
+    """💳 外資借券賣出動能卡：壓頂 → 偏空、強勢回補 → 偏多。所有數字由程式產生，文字經 esc()。"""
+    title = t_label("💳 外資借券放空力道", "💳 外資借券賣出動能")
+    if not b:
+        return tile(title, "<div class='tw-empty'>—</div>", "flat", foot="查無借券賣出資料（尚未公布或暫時無法讀取）")
+    if b.get("na"):
+        return tile(title, "<div class='tw-empty'>非借券標的</div>", "flat", foot="此標的不在信用額度總量管制表中")
+    t = "bear" if b["press"] else "bull" if b["cover"] else "flat"
+    share = f"{b['share']:.1f}%" if b["share"] is not None else "—"
+    body = (f"<div class='tw-mid tw-num'>{b['bal']:,}<span style='font-size:.5em;opacity:.7'> 張</span></div>"
+            f"<div class='tw-label'>{t_label('借來放空、還沒還的量', '借券賣出餘額')}</div>"
+            + kv(t_label("今天借券放空占成交", "當日借券賣出占比"), f"<b class='tw-num'>{share}</b>", f"當日 {b['sold']:,} 張")
+            + kv("近 3 日餘額", signed_html(b["d_bal"], " 張") if b["d_bal"] is not None else "<span class='tw-sub'>資料累積中</span>",
+                 f"占股本 {b['grow']:+.2f}%" if b["grow"] is not None else "")
+            + (tw_badge("🚨 借券壓頂（外資避險／放空加碼）", "bear")
+               + f"<div class='tw-note'>餘額連 3 日增加，且占比 > {fh.SBL_SHARE_TH:g}% 或 3 日增幅 > {fh.SBL_GROW_TH:g}% 股本</div>"
+               if b["press"] else "")
+            + (tw_badge("🔥 借券強勢回補", "bull")
+               + f"<div class='tw-note'>餘額連 3 日減少合計 > {fh.SBL_COVER_TH:g}%，且收盤站上 MA20</div>"
+               if b["cover"] else ""))
+    return tile(title, body, t, foot=f"資料日 {esc(b['date'])}｜證交所／櫃買借券賣出")
 
 
 def render_firsthand_radar(fd: dict) -> None:
@@ -4374,7 +4482,8 @@ def render_firsthand_radar(fd: dict) -> None:
             tiles.append(tile(t_label("🐋 大戶 vs 散戶籌碼動向", "🐋 週集保千張大戶持股集中度"), body, t, foot=f"集保 {esc(td['date'])}｜已累積 {td['weeks']} 週"))
         else:
             tiles.append(tile(t_label("🐋 大戶 vs 散戶籌碼動向", "🐋 週集保千張大戶持股集中度"), "<div class='tw-empty'>—</div>", "flat", foot="週集保暫無資料"))
-        st.markdown(bento(tiles, 4, "radar"), unsafe_allow_html=True)
+        tiles.append(sbl_tile(fd.get("sbl")))
+        st.markdown(bento(tiles, 5, "radar"), unsafe_allow_html=True)
         if fd["material"]:
             for m in fd["material"][:5]:
                 st.markdown(f"{src_chip('official')}{md_html(m['title'])} "
@@ -4460,6 +4569,11 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 signal.append("🔥 主力集中沉澱")
             if td and td["abandon"]:
                 signal.append("⚠️ 大戶棄船")
+            sb = fd.get("sbl") or {}
+            if sb.get("press"):
+                signal.append("🚨 借券壓頂")
+            if sb.get("cover"):
+                signal.append("🔥 借券強勢回補")
             rows.append({
                 "股票": f"{load_name(sym)}({sym.split('.')[0]})",
                 "外資(1日,張)": num_cell(ins.get("foreign_1d"), "{:+,.0f}", signed=True),
@@ -4470,6 +4584,7 @@ def render_home_radar(targets: list[str], watch: list[str]) -> None:
                 "漲跌%": num_cell(vol["pct"] if vol else None, "{:+.2f}%", signed=True),
                 "今日張數": num_cell(vol["lots"] if vol else None, "{:,.0f}"),
                 "量比(今日÷5日均)": num_cell(vol["ratio"] if vol else None, "{:.2f}"),
+                "借券餘額(3日變化,張)": num_cell(sb.get("d_bal"), "{:+,.0f}", signed=True),
                 "🏛️官方重訊": len(fd["material"]),
                 "異動訊號": "、".join(signal) or "—",
             })

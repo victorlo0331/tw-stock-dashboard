@@ -22,6 +22,8 @@ TPEX_INSIDER = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap12_O"      # �
 TWSE_T86 = "https://www.twse.com.tw/rwd/zh/fund/T86?date={day}&selectType=ALLBUT0999&response=json"
 TWSE_MARGIN = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date={day}&selectType=ALL&response=json"  # 上市融資融券（可查歷史日）
 TPEX_MARGIN = "https://www.tpex.org.tw/www/zh-tw/margin/balance?date={y}%2F{m}%2F{d}&response=json"           # 上櫃融資融券（可查歷史日）
+TWSE_SBL = "https://www.twse.com.tw/rwd/zh/marginTrading/TWT93U?date={day}&response=json"  # 上市信用額度總量管制餘額表（含借券賣出）
+TPEX_SBL = "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date={y}%2F{m}%2F{d}&response=json"  # 上櫃信用額度總量管制餘額表
 SQUEEZE_RATIO = 30.0  # 券資比（%）超過此值才判斷軋空
 TPEX_INSTI = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"  # 上櫃三大法人（最新一日）
 
@@ -353,6 +355,76 @@ def margin_signal(hist: list[tuple[str, dict]], df: pd.DataFrame) -> dict | None
             out["margin_call"] = bool(close < ma20 and drop3 < -5 and all(m > 0 for m in dm))
             out["drop3"] = drop3
     return out
+
+
+# ---------------------------------------------------------------------
+# 💳 借券賣出（信用額度總量管制餘額表 TWT93U／櫃買 sbl；單位股，換算張）
+# ---------------------------------------------------------------------
+SBL_SHARE_TH, SBL_GROW_TH, SBL_COVER_TH = 5.0, 0.5, 3.0  # 占比 %、3 日增幅（占股本）%、3 日回補幅度 %
+
+
+def fetch_sbl(day: str, otc: bool = False) -> dict[str, dict] | None:
+    """單日全市場借券賣出表（day=YYYYMMDD）。回傳 {代號: {"sold": 當日借券賣出張, "bal": 當日借券賣出餘額張}}；
+    非交易日或尚未公布回傳 None；連線失敗拋錯。欄位：…、借券賣出（前日餘額、當日賣出、當日還券、當日調整、當日餘額＝第 12 欄）。"""
+    if otc:
+        data = ms._get_json(TPEX_SBL.format(y=day[:4], m=day[4:6], d=day[6:]))
+        tables = (data.get("tables") or []) if isinstance(data, dict) else []
+        rows = (tables[0].get("data") or []) if tables else []
+    else:
+        data = ms._get_json(TWSE_SBL.format(day=day))
+        if not isinstance(data, dict) or data.get("stat") != "OK":
+            return None
+        rows = data.get("data") or []
+    if not rows:
+        return None
+    return {str(r[0]).strip(): {"sold": round(_num(r[9]) / 1000), "bal": round(_num(r[12]) / 1000)}
+            for r in rows if len(r) > 12}
+
+
+def sbl_signal(hist: list[tuple[str, dict]], df: pd.DataFrame | None, cap_lots: float | None) -> dict | None:
+    """hist：由新到舊的 [(YYYYMMDD, {"sold","bal"})]；df：日 K（Close、Volume 股）；cap_lots：股本張數（實收資本額 ÷ 面額 10 元）。
+    - 當日借券賣出占比（%）＝ 當日借券賣出張 ÷ 當日總成交張 × 100
+    - 近 3 日借券增幅（%）＝ 近 3 日借券賣出餘額增加張數 ÷ 股本張數 × 100
+    - 🚨 借券壓頂：餘額連續 3 日遞增，且（占比 > 5% 或 3 日增幅 > 0.5%）
+    - 🔥 借券強勢回補：餘額連續 3 日遞減、3 日合計減少 > 3%，且收盤站上 MA20"""
+    if not hist:
+        return None
+    day, last = hist[0]
+    out = {"date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "sold": last["sold"], "bal": last["bal"], "share": None,
+           "d_bal": None, "grow": None, "press": False, "cover": False}
+    c = pd.Series(dtype=float)
+    if df is not None and not df.empty:
+        upto = df.loc[:pd.Timestamp(day)]
+        if not upto.empty and upto.index[-1].normalize() == pd.Timestamp(day) and "Volume" in upto:
+            lots = float(upto["Volume"].iloc[-1]) / 1000
+            out["share"] = last["sold"] / lots * 100 if lots > 0 else None
+        c = upto["Close"].astype(float) if "Close" in upto else c
+    if len(hist) >= 4:
+        seq = [h["bal"] for _, h in hist[:4]][::-1]  # 由舊到新
+        d = [b - a for a, b in zip(seq, seq[1:])]
+        out["d_bal"] = sum(d)
+        out["grow"] = out["d_bal"] / cap_lots * 100 if cap_lots and cap_lots > 0 else None
+        up = all(x > 0 for x in d)
+        out["press"] = bool(up and ((out["share"] or 0) > SBL_SHARE_TH or (out["grow"] or 0) > SBL_GROW_TH))
+        cover_pct = -out["d_bal"] / seq[0] * 100 if seq[0] > 0 else 0
+        above = len(c) >= 20 and float(c.iloc[-1]) > float(c.iloc[-20:].mean())
+        out["cover"] = bool(all(x < 0 for x in d) and cover_pct > SBL_COVER_TH and above)
+        out["cover_pct"] = cover_pct
+    return out
+
+
+def sbl_text(b: dict) -> str:
+    """一行文字（給 AI 與信件）。"""
+    t = f"借券賣出餘額 {b['bal']:,} 張、當日借券賣出 {b['sold']:,} 張"
+    if b["share"] is not None:
+        t += f"（占當日成交 {b['share']:.1f}%）"
+    if b["d_bal"] is not None:
+        t += f"，近 3 日餘額 {b['d_bal']:+,} 張" + (f"（占股本 {b['grow']:+.2f}%）" if b["grow"] is not None else "")
+    if b["press"]:
+        t += "；🚨 借券壓頂（外資避險／放空加碼）"
+    if b["cover"]:
+        t += "；🔥 借券強勢回補且站上 MA20"
+    return t
 
 
 def margin_text(m: dict) -> str:

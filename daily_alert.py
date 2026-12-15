@@ -85,7 +85,7 @@ def blank_fact(sym: str, rt: dict | None = None, price: float | None = None, pct
     """資料整理失敗時的空白事實：保留報價，其餘欄位留空，讓規則引擎與數據表照常運作。"""
     rt = rt or {}
     return {"symbol": sym, "name": rt.get("name") or sym.split(".")[0], "rt": rt or None, "tech": None,
-            "insti": None, "vol": None, "material": [], "insider": [], "holding": None, "margin": None,
+            "insti": None, "vol": None, "material": [], "insider": [], "holding": None, "margin": None, "sbl": None,
             "held": False, "price": price, "pct": pct, "date": rt.get("date")}
 
 
@@ -170,15 +170,17 @@ def latest_t86() -> tuple[str | None, dict]:
     return None, {}
 
 
-def margin_tables(n: int = 4) -> dict[bool, list[tuple[str, dict]]]:
-    """上市（False）／上櫃（True）由新到舊最近 n 個交易日的融資融券全市場表；讀取失敗的日子略過。"""
+def margin_tables(n: int = 4, fetch=None, label: str = "融資融券") -> dict[bool, list[tuple[str, dict]]]:
+    """上市（False）／上櫃（True）由新到舊最近 n 個交易日的全市場表（預設融資融券；借券賣出傳入 fh.fetch_sbl）；
+    當日尚未公布（約 21:00 後）自動用前幾個交易日；讀取失敗的日子略過。"""
+    fetch = fetch or fh.fetch_margin_trading
     out: dict[bool, list[tuple[str, dict]]] = {False: [], True: []}
     for otc in (False, True):
         for day in fh.recent_weekdays(n + 7):
             try:
-                table = fh.fetch_margin_trading(day, otc)
+                table = fetch(day, otc)
             except Exception as e:  # noqa: BLE001
-                log(f"融資融券 {'上櫃' if otc else '上市'} {day} 讀取失敗：{e}")
+                log(f"{label} {'上櫃' if otc else '上市'} {day} 讀取失敗：{e}")
                 time.sleep(2)
                 continue
             if table:
@@ -207,6 +209,8 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
         log(f"櫃買三大法人讀取失敗：{e}")
         tpex_day, tpex = None, {}
     margins = guarded("融資融券", margin_tables, default={True: [], False: []})
+    sbls = guarded("借券賣出", margin_tables, 4, fh.fetch_sbl, "借券賣出", default={True: [], False: []})
+    profiles = guarded("公司基本資料（股本）", lambda: fh.ms.fetch_company_profiles()[0], default={}) or {}
 
     today = pd.Timestamp.now(tz=TZ).date().isoformat()
     traded_today = any(q.get("date") == today for q in quotes.values())
@@ -223,6 +227,9 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
             vol = fh.volume_signal(df, rt) if not df.empty else None
             hist = [(d, t[code]) for d, t in margins[sym.endswith(".TWO")] if code in t]  # 非信用交易標的 → 空
             margin = fh.margin_signal(hist, df) if hist else None
+            s_hist = [(d, t[code]) for d, t in sbls[sym.endswith(".TWO")] if code in t]  # 非借券標的 → 空
+            cap = (profiles.get(code) or {}).get("實收資本額億元")
+            sbl = fh.sbl_signal(s_hist, df, cap * 10000 if cap else None) if s_hist else None
             if not df.empty and df.index[-1].date().isoformat() == today:  # MIS 連不上時改用 Yahoo 判斷是否開盤
                 traded_today = True
             # 日 K 抓不到而無法算量比時，仍用 MIS 報價算漲跌與持倉損益
@@ -239,7 +246,7 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
             facts.append({
                 "symbol": sym, "name": (rt or {}).get("name") or code, "rt": rt, "tech": tech, "insti": insti,
                 "vol": vol, "material": material.get(code, []), "insider": insider.get(code, []), "holding": holding,
-                "margin": margin, "held": bool(h), "price": price, "pct": pct, "date": day,
+                "margin": margin, "sbl": sbl, "held": bool(h), "price": price, "pct": pct, "date": day,
             })
         except Exception as e:  # noqa: BLE001  單檔出錯不拖垮整封信：保留報價，其餘欄位留空
             note_error("個股資料整理", e)
@@ -267,6 +274,8 @@ def fact_text(f: dict) -> str:
     block = fh.firsthand_lines(f["name"], f["symbol"], f["material"], f["insti"], f["insider"], f["vol"])
     if f.get("margin"):
         block += "\n- 💳 融資融券：" + fh.margin_text(f["margin"])
+    if f.get("sbl"):
+        block += "\n- 🧾 借券賣出：" + fh.sbl_text(f["sbl"])
     return "\n".join(lines) + "\n" + block
 
 
@@ -321,7 +330,8 @@ def insti_share(f: dict) -> float:
 
 
 def bias(f: dict) -> tuple[str, int]:
-    """多空計分：均線 ±3、法人 ±1、爆量 ±1、軋空 +1、內部人申報 −1、斷頭風險 −2；≥2 偏多、≤−2 偏空。"""
+    """多空計分：均線 ±3、法人 ±1、爆量 ±1、軋空 +1、內部人申報 −1、斷頭風險 −2、借券壓頂 −2、借券強勢回補 +1；
+    ≥2 偏多、≤−2 偏空。"""
     score, p, t, m, v = 0, f["price"], f["tech"], f["margin"] or {}, f["vol"] or {}
     if p and t:
         score += (1 if p >= t["ma20"] else -1) + (1 if p >= t["ma60"] else -1) + (1 if t["ma5"] >= t["ma20"] else -1)
@@ -331,6 +341,8 @@ def bias(f: dict) -> tuple[str, int]:
     if v.get("ratio", 0) > fh.HOT_RATIO:
         score += (v["pct"] > 0) - (v["pct"] < 0)
     score += bool(m.get("squeeze")) - bool(f["insider"]) - 2 * bool(m.get("margin_call"))
+    b = f.get("sbl") or {}
+    score += bool(b.get("cover")) - 2 * bool(b.get("press"))
     return ("偏多" if score >= 2 else "偏空" if score <= -2 else "觀望"), score
 
 
@@ -388,6 +400,8 @@ def local_stock(f: dict) -> str:
     if m := f["margin"]:
         chg = f"、近 3 日 {m['d_margin']:+,} 張" if m["d_margin"] is not None else ""
         today.append(f"融資餘額 {m['margin']:,} 張{chg}、融券 {m['short']:,} 張")
+    if b := f.get("sbl"):
+        today.append(html.escape(fh.sbl_text(b)))
     li.append("<b>今日表現與籌碼：</b>" + "；".join(today) + "。")
     if p and t:
         trend, score = bias(f)
@@ -429,6 +443,8 @@ def stock_alerts(f: dict) -> list[str]:
         out.append("內部人申報賣股：" + html.escape(fh.insider_text(it)))
     if m.get("margin_call"):
         out.append("股價跌破 MA20 但融資連 3 日增加，有斷頭賣壓風險")
+    if (f.get("sbl") or {}).get("press"):
+        out.append("借券賣出餘額連 3 日增加且占比偏高，外資避險／放空壓力大")
     if share >= 10:
         if f["pct"] < 0:
             out.append(f"法人買超占成交量 {share:.0f}%，股價卻下跌")
@@ -676,6 +692,11 @@ def data_table(facts: list[dict]) -> str:
             flags.append("🔥 主力潛在軋空")
         if mg.get("margin_call"):
             flags.append("⚠️ 融資斷頭風險")
+        sb = f.get("sbl") or {}
+        if sb.get("press"):
+            flags.append("🚨 借券壓頂")
+        if sb.get("cover"):
+            flags.append("🔥 借券強勢回補")
         ratio = _num(mg.get("ratio"), "{:.1f}%")
         td = "padding:4px 6px;border-bottom:1px solid #eee;text-align:right"
         rows.append(
