@@ -616,3 +616,133 @@ def overlay_official(df: pd.DataFrame, q: dict | None, end: pd.Timestamp | None 
     for c in cols:
         df.loc[ts, c] = q[c]
     return df.sort_index()
+
+
+# ---------------------------------------------------------------------
+# 📊 季報三率（公開資訊觀測站「綜合損益表彙總表」t163sb04；全市場一季一張表，數值為年初累計、千元）
+# ---------------------------------------------------------------------
+MOPS_INCOME = "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04"
+_INC_REV = ("營業收入", "淨收益", "收益", "收入")
+_INC_NET = ("本期淨利（淨損）", "本期稅後淨利（淨損）", "本期淨利")
+
+
+def _income_value(row: dict, names) -> float | None:
+    for n in names:
+        if n in row and (v := ms.to_float(row[n])) is not None:
+            return v
+    return None
+
+
+def fetch_income_season(roc_year: int, season: int, otc: bool = False) -> dict[str, dict] | None:
+    """某年某季全市場綜合損益彙總（年初累計）。回傳 {代號: {"rev","cost","gross","op","net"}}（千元，缺值為 None）；
+    尚未公布回傳 None；連線失敗拋錯。各產業（一般業、金融、證券、保險、異業）表格欄位不同，依表頭對應。"""
+    form = {"encodeURIComponent": "1", "step": "1", "firstin": "1", "off": "1", "isQuery": "Y",
+            "TYPEK": "otc" if otc else "sii", "year": str(roc_year), "season": f"{season:02d}"}
+    r = ms._request("POST", MOPS_INCOME, data=form, timeout=25,
+                    headers={"User-Agent": "Mozilla/5.0 (tw-stock-dashboard)"})
+    text = r.content.decode("utf-8", "replace")
+    out: dict[str, dict] = {}
+    for tb in re.findall(r"<table[^>]*class='hasBorder'[^>]*>(.*?)</table>", text, re.S):
+        heads = [re.sub(r"<[^>]+>|\s", "", h) for h in re.findall(r"<th[^>]*>(.*?)</th>", tb, re.S)]
+        if "公司代號" not in heads:
+            continue
+        for tr in re.findall(r"<tr class='(?:even|odd)'>(.*?)</tr>", tb, re.S):
+            cells = [re.sub(r"<[^>]+>|\s|&nbsp;", "", c) for c in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)]
+            row = dict(zip(heads, cells))
+            code = row.get("公司代號", "")
+            if not code:
+                continue
+            rev = _income_value(row, _INC_REV)
+            if rev is None and "利息淨收益" in row:  # 銀行業：利息淨收益＋利息以外淨損益
+                parts = [ms.to_float(row.get(k)) for k in ("利息淨收益", "利息以外淨損益")]
+                rev = sum(p for p in parts if p is not None) if any(p is not None for p in parts) else None
+            cost = _income_value(row, ("營業成本",))
+            gross = _income_value(row, ("營業毛利（毛損）淨額", "營業毛利（毛損）"))
+            if gross is None and rev is not None and cost is not None:
+                gross = rev - cost
+            out[code] = {"rev": rev, "cost": cost, "gross": gross,
+                         "op": _income_value(row, ("營業利益（損失）", "營業利益")), "net": _income_value(row, _INC_NET)}
+    return out or None
+
+
+def latest_seasons(n: int, today: date | None = None) -> list[tuple[int, int]]:
+    """依法定申報期限推估已公布的最近 n 季（西元年, 季），由舊到新。
+    期限：Q1 5/15、Q2 8/14、Q3 11/14、年報（Q4）次年 3/31；期限隔天才視為已公布。"""
+    d = today or datetime.now(timezone.utc).date()
+    y, md = d.year, (d.month, d.day)
+    if md > (11, 14):
+        cur = (y, 3)
+    elif md > (8, 14):
+        cur = (y, 2)
+    elif md > (5, 15):
+        cur = (y, 1)
+    elif md > (3, 31):
+        cur = (y - 1, 4)
+    else:
+        cur = (y - 1, 3)
+    out = [cur]
+    while len(out) < n:
+        yy, q = out[-1]
+        out.append((yy - 1, 4) if q == 1 else (yy, q - 1))
+    return out[::-1]
+
+
+def quarter_ratios(cum: dict[tuple[int, int], dict | None]) -> pd.DataFrame:
+    """由各季年初累計值還原單季（Q1＝累計；Qn＝本季累計 − 上季累計），計算三率（%）。
+    回傳 index 為「YYYYQn」、欄位 rev／gross_m／op_m／net_m 的表（由舊到新）；缺上一季累計的季別略過。"""
+    rows = []
+    for (y, q) in sorted(cum):
+        cur = cum.get((y, q))
+        if not cur:
+            continue
+        prev = None if q == 1 else cum.get((y, q - 1))
+        if q != 1 and not prev:
+            continue
+
+        def single(k):
+            a = cur.get(k)
+            if a is None:
+                return None
+            if q == 1:
+                return a
+            b = prev.get(k)
+            return None if b is None else a - b
+        rev = single("rev")
+        if not rev or rev <= 0:
+            continue
+        pct = lambda v: v / rev * 100 if v is not None else None  # noqa: E731
+        rows.append({"q": f"{y}Q{q}", "rev": rev, "gross_m": pct(single("gross")), "op_m": pct(single("op")),
+                     "net_m": pct(single("net"))})
+    return pd.DataFrame(rows).set_index("q") if rows else pd.DataFrame()
+
+
+GOLD_GROSS_YOY, WARN_REV_YOY, WARN_GROSS_DROP = 1.5, 10.0, 2.0
+
+
+def quality_signals(df: pd.DataFrame, rev_yoy: float | None) -> dict:
+    """三率雙增黃金期與獲利結構惡化警示（皆為百分點比較）。
+    - 🏆 三率雙增黃金期：本季毛利率 − 去年同季毛利率 > +1.5 個百分點，且本季營業利益率高於去年同季
+    - ⚠️ 獲利結構惡化：最新月營收 YoY > 10%，但（毛利率連 2 季下滑且合計 > 2.0 個百分點，或本季營業利益率 < 0%）"""
+    out = {"gold": False, "warn": False, "gross_yoy": None, "op_yoy": None, "gross_drop2": None}
+    if df.empty:
+        return out
+    last = df.iloc[-1]
+    y, q = int(df.index[-1][:4]), df.index[-1][-1]
+    ly = f"{y - 1}Q{q}"
+    if ly in df.index:
+        base = df.loc[ly]
+        if pd.notna(last["gross_m"]) and pd.notna(base["gross_m"]):
+            out["gross_yoy"] = float(last["gross_m"] - base["gross_m"])
+        if pd.notna(last["op_m"]) and pd.notna(base["op_m"]):
+            out["op_yoy"] = float(last["op_m"] - base["op_m"])
+        out["gold"] = bool(out["gross_yoy"] is not None and out["gross_yoy"] > GOLD_GROSS_YOY
+                           and out["op_yoy"] is not None and out["op_yoy"] > 0)
+    g = df["gross_m"].dropna()
+    if len(g) >= 3 and g.index[-1] == df.index[-1]:
+        d1, d2 = g.iloc[-2] - g.iloc[-3], g.iloc[-1] - g.iloc[-2]
+        if d1 < 0 and d2 < 0:
+            out["gross_drop2"] = float(-(d1 + d2))
+    op_neg = pd.notna(last["op_m"]) and last["op_m"] < 0
+    out["warn"] = bool(rev_yoy is not None and rev_yoy > WARN_REV_YOY
+                       and ((out["gross_drop2"] or 0) > WARN_GROSS_DROP or op_neg))
+    return out

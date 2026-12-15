@@ -3472,6 +3472,16 @@ USER_MANUAL: list[tuple[str, str]] = [
   - **防呆**：最新近 4 季 EPS ≤ 0（本益比無值）時，自動改用**股價淨值比（P/B）河流圖**（每股淨值＝收盤 ÷ 股價淨值比，河流帶＝每股淨值 × P/B 分位數），並以黃色提示。
   - 任何一項資料讀不到時只顯示「暫無資料」提示，不影響其他區塊。河流帶僅供評價位置參考，不構成投資建議。
 
+**📊 季報三率雙增與獲利品質**（河流圖正下方；白話版標題「📊 賺錢能力有沒有變強？季報三率走勢」）
+- 跟著上方「📥 載入月營收動能與 2 年本益比河流圖」按鈕一起載入；ETF 不顯示。資料來源為公開資訊觀測站「綜合損益表彙總表」（t163sb04），
+  全市場一季一張表、各股共用快取 7 天（首次約 10～20 秒）；依法定申報期限（Q1 5/15、Q2 8/14、Q3 11/14、年報次年 3/31）推估最新一季，期限隔天才納入。
+- 觀測站數字為年初累計，**單季＝本季累計 − 上季累計**（Q1 直接採用），所以會多讀 1 季、共 9 季，顯示近 8 季：
+  **毛利率＝營業毛利 ÷ 營業收入**、**營業利益率＝營業利益 ÷ 營業收入**、**純益率＝本期淨利 ÷ 營業收入**（皆 × 100%）；上方 3 個數字為最新一季。
+- 🏆 **三率雙增黃金期**（白話：賺錢能力明顯變強）：本季毛利率比去年同季高 **> 1.5 個百分點**，且本季營業利益率高於去年同季。
+- ⚠️ **獲利結構惡化**（白話：營收在長、賺的錢卻變薄）：最新月營收 YoY **> 10%**，但毛利率**連 2 季下滑且合計 > 2.0 個百分點**，或本季營業利益率 < 0%。
+- 防呆：官方產業別含「金融」或「金控」時不顯示毛利率（金融業以淨收益為分母，部分金融業沒有營業利益欄位）；不滿 4 季顯示「上市未滿 4 季，數據不足」；
+  讀不到時顯示「季報資料暫缺」，不影響 K 線與其他區塊；讀取失敗的季別會列在說明並於下次重試。
+
 **🎲 蒙地卡羅千次模擬（機率扇形圖）**
 - 以過去 1 年報酬與波動率模擬 1,000 條（可調 500～5,000）未來股價路徑。
 - **深藍粗線**＝中位數預測；**深藍色帶**＝50% 信賴區間（一半路徑落在此範圍）；**淺藍色帶**＝90% 信賴區間。
@@ -4214,6 +4224,95 @@ def render_valuation_river(symbol: str, full: pd.DataFrame) -> None:
     show_chart(fig, width="stretch")
     st.caption(f"資料期間 {river['start']:%Y-%m-%d} 至 {river['end']:%Y-%m-%d}。{unit}取自證交所 BWIBBU／櫃買個股本益比日資料"
                f"（本益比以近 4 季 EPS 計算），{base_name}＝每日收盤 ÷ {unit}。河流帶僅供評價位置參考，不構成投資建議。")
+
+
+# ---------------------------------------------------------------------
+# 📊 季報三率雙增與獲利品質（公開資訊觀測站 t163sb04；全市場一季一張表，各股共用快取）
+# ---------------------------------------------------------------------
+QUARTERS = 8  # 顯示近 8 季
+
+
+@st.cache_data(ttl=7 * 86400, max_entries=24, show_spinner=False)
+def _load_income_season(roc_year: int, season: int, otc: bool) -> dict | None:
+    time.sleep(0.3)  # 只在快取未命中時執行：放慢連續請求，避免觸發觀測站頻率限制
+    return fh.fetch_income_season(roc_year, season, otc)  # 連線失敗會拋錯、不快取
+
+
+def fetch_financial_ratios(symbol: str) -> tuple[pd.DataFrame, list[str]]:
+    """近 8 季單季三率（%）；回傳 (表, 讀取失敗的季別)。多抓 1 季累計值，才能還原最早一季的單季數字。
+    快取放在每季全市場表（_load_income_season）：失敗的季別不會被快取，下次重試；成功的季別各股共用。"""
+    code, otc = symbol.split(".")[0], symbol.endswith(".TWO")
+    seasons = fh.latest_seasons(QUARTERS + 1, pd.Timestamp.now(tz=TZ).date())
+    cum, failed = {}, []
+    for y, q in seasons:
+        try:
+            table = _load_income_season(y - 1911, q, otc)
+        except Exception:  # noqa: BLE001
+            failed.append(f"{y}Q{q}")
+            continue
+        cum[(y, q)] = (table or {}).get(code)
+    df = fh.quarter_ratios(cum)
+    return (df.iloc[-QUARTERS:] if not df.empty else df), failed
+
+
+def render_quarter_quality(symbol: str) -> None:
+    """個股第 1 分頁、河流圖下方：📊 季報三率走勢＋獲利品質提示卡（按「📥 載入月營收…」後才讀取）。"""
+    if symbol.split(".")[0].startswith("00") or not st.session_state.get(f"val_loaded_{symbol}"):
+        return
+    st.subheader(t_label("📊 賺錢能力有沒有變強？季報三率走勢", "📊 季報三率雙增與獲利品質"))
+    try:
+        with st.spinner("讀取公開資訊觀測站近 9 季綜合損益表（首次約 10～20 秒，之後各股共用快取）…"):
+            df, failed = fetch_financial_ratios(symbol)
+    except Exception:  # noqa: BLE001
+        df, failed = pd.DataFrame(), ["全部"]
+    if df.empty:
+        st.info("📊 季報資料暫缺（公開資訊觀測站查無此代號或暫時無法連線）。")
+        return
+    if len(df) < 4:
+        st.info(f"📊 上市未滿 4 季，數據不足（目前只有 {len(df)} 季）。")
+        return
+    try:
+        industry = str(official_info(symbol).get("產業別") or "")
+    except Exception:  # noqa: BLE001
+        industry = ""
+    fin = "金融" in industry or "金控" in industry
+    try:
+        rev = fetch_monthly_revenue_history(symbol)
+        rev_yoy = float(rev["yoy"].iloc[-1]) if not rev.empty and pd.notna(rev["yoy"].iloc[-1]) else None
+    except Exception:  # noqa: BLE001
+        rev_yoy = None
+    sig = fh.quality_signals(df.assign(gross_m=None) if fin else df, rev_yoy)
+    last = df.iloc[-1]
+    lines = [("op_m", "營業利益率", "#F59E0B"), ("net_m", "純益率", "#60A5FA")]
+    if not fin:
+        lines.insert(0, ("gross_m", "毛利率", "#E05252"))
+    cols = st.columns(len(lines))
+    for c, (k, name, _) in zip(cols, lines):
+        c.metric(f"{df.index[-1]} {name}", f"{last[k]:.2f}%" if pd.notna(last[k]) else "—")
+    fig = go.Figure()
+    for k, name, color in lines:
+        fig.add_trace(go.Scatter(x=list(df.index), y=df[k], name=name, mode="lines+markers",
+                                 line=dict(color=color, width=2.2), hovertemplate="%{y:.2f}%<extra>" + name + "</extra>"))
+    fig.update_layout(title="📊 近 8 季單季三率走勢（%）", height=340, hovermode="x unified",
+                      yaxis=dict(ticksuffix="%"), margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.2))
+    show_chart(fig, width="stretch")
+    if sig["gold"]:
+        st.success(f"🏆 **{t_label('賺錢能力明顯變強（三率雙增黃金期）', '三率雙增黃金期')}**：毛利率比去年同季 "
+                   f"{sig['gross_yoy']:+.2f} 個百分點（> +{fh.GOLD_GROSS_YOY:g}）、營業利益率 {sig['op_yoy']:+.2f} 個百分點。")
+    if sig["warn"]:
+        why = (f"毛利率連 2 季下滑合計 {sig['gross_drop2']:.2f} 個百分點" if (sig["gross_drop2"] or 0) > fh.WARN_GROSS_DROP
+               else "本季營業利益率為負")
+        st.warning(f"⚠️ **{t_label('營收在長、賺的錢卻變薄（獲利結構惡化）', '獲利結構惡化警示')}**：最新月營收 YoY "
+                   f"{rev_yoy:+.2f}%（> {fh.WARN_REV_YOY:g}%），但{why}。")
+    if not sig["gold"] and not sig["warn"]:
+        gy = f"毛利率年增 {sig['gross_yoy']:+.2f} 個百分點、" if sig["gross_yoy"] is not None else ""
+        oy = (f"營業利益率年增 {sig['op_yoy']:+.2f} 個百分點" if sig["op_yoy"] is not None
+              else "此類金融業沒有營業利益欄位，請以純益率觀察" if fin else "缺去年同季資料")
+        st.caption(f"獲利品質中性：{gy}{oy}。")
+    st.caption(("金融業（" + esc(industry) + "）不顯示毛利率；" if fin else "")
+               + "單季數字＝本季年初累計 − 上季累計（Q1 直接採用）；三率＝毛利、營業利益、本期淨利 ÷ 營業收入（金融業以淨收益為分母）。"
+               + "資料來源：公開資訊觀測站綜合損益表彙總表（依法定申報期限推估最新一季）。"
+               + (f" ⚠️ {'、'.join(failed)} 讀取失敗。" if failed else ""))
 
 
 TDCC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "tdcc")  # 每週快照（tdcc_snapshot.py）
@@ -6495,6 +6594,7 @@ def page_stock() -> None:
             fig.update_yaxes(range=[0, 100], row=3, col=1)
             show_chart(fig, width="stretch")
             render_valuation_river(symbol, full)
+            render_quarter_quality(symbol)  # 📊 季報三率（跟著上方「📥 載入月營收…」按鈕一起載入）
             render_tdcc_chart(symbol)
 
             # =====================================================================
