@@ -62,6 +62,33 @@ def log(text: str) -> None:
     print(re.sub(r"(?:(?:tse|otc)_)?(?<![0-9])[0-9]{4,6}[A-Z]?\.TWO?(?![A-Za-z])", "***", text, flags=re.I))
 
 
+RUN_ERRORS: list[str] = []  # 本次執行中被攔下的錯誤，會附在信件開頭，絕不無聲失敗
+
+
+def note_error(step: str, e: BaseException) -> None:
+    """記下錯誤摘要（信件寄給本人，可較完整；公開紀錄經 log() 遮蔽）。"""
+    msg = f"{step}：{type(e).__name__} {str(e)[:200]}"
+    RUN_ERRORS.append(msg)
+    log(f"❌ {msg}")
+
+
+def guarded(step: str, fn, *args, default=None):
+    """執行單一步驟；出錯時記錄並回傳 default，讓後續步驟照常進行。"""
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: BLE001
+        note_error(step, e)
+        return default
+
+
+def blank_fact(sym: str, rt: dict | None = None, price: float | None = None, pct: float | None = None) -> dict:
+    """資料整理失敗時的空白事實：保留報價，其餘欄位留空，讓規則引擎與數據表照常運作。"""
+    rt = rt or {}
+    return {"symbol": sym, "name": rt.get("name") or sym.split(".")[0], "rt": rt or None, "tech": None,
+            "insti": None, "vol": None, "material": [], "insider": [], "holding": None, "margin": None,
+            "held": False, "price": price, "pct": pct, "date": rt.get("date")}
+
+
 def load_cloud_portfolio() -> tuple[dict | None, str | None, str | None]:
     """讀取 PORTFOLIO_EMAIL（預設 GMAIL_USER，忽略大小寫）的 portfolio_json。
     回傳 (資料, 對應到的 Email, 失敗原因)；成功時失敗原因為 None。"""
@@ -169,50 +196,56 @@ def collect(symbols: list[str], holds: dict[str, dict] | None = None) -> tuple[l
     except Exception as e:  # noqa: BLE001
         log(f"MIS 即時報價讀取失敗：{e}")
         quotes = {}
-    material, m_err = fh.fetch_material()
-    insider, i_err = fh.fetch_insider()
+    material, m_err = guarded("當日重大訊息", fh.fetch_material, default=({}, []))
+    insider, i_err = guarded("內部人持股轉讓申報", fh.fetch_insider, default=({}, []))
     for err in m_err + i_err:
         log(f"⚠️ {err} 讀取失敗")
-    t86_day, t86 = latest_t86()
+    t86_day, t86 = guarded("證交所三大法人", latest_t86, default=(None, {}))
     try:
         tpex_day, tpex = fh.fetch_tpex_insti()
     except Exception as e:  # noqa: BLE001
         log(f"櫃買三大法人讀取失敗：{e}")
         tpex_day, tpex = None, {}
-    margins = margin_tables()
+    margins = guarded("融資融券", margin_tables, default={True: [], False: []})
 
     today = pd.Timestamp.now(tz=TZ).date().isoformat()
     traded_today = any(q.get("date") == today for q in quotes.values())
     facts = []
     for sym in symbols:
-        code = sym.split(".")[0]
-        rt = quotes.get(sym)
-        df, tech = indicators(sym)
-        if sym.endswith(".TWO"):
-            insti = fh.summarize_insti([(tpex_day.replace("-", ""), tpex)], code) if tpex_day else None
-        else:
-            insti = fh.summarize_insti([(t86_day, t86)], code) if t86_day else None
-        vol = fh.volume_signal(df, rt) if not df.empty else None
-        hist = [(d, t[code]) for d, t in margins[sym.endswith(".TWO")] if code in t]  # 非信用交易標的 → 空
-        margin = fh.margin_signal(hist, df) if hist else None
-        if not df.empty and df.index[-1].date().isoformat() == today:  # MIS 連不上時改用 Yahoo 判斷是否開盤
-            traded_today = True
-        # 日 K 抓不到而無法算量比時，仍用 MIS 報價算漲跌與持倉損益
-        rt_price, rt_prev = (rt or {}).get("price"), (rt or {}).get("prev")
-        price = vol["price"] if vol else rt_price
-        pct = vol["pct"] if vol else (rt_price / rt_prev - 1) * 100 if rt_price and rt_prev else None
-        day = (vol or rt or {}).get("date")
-        if tech and day:  # 不含當日的前 20 日低點：含當日的支撐永遠不會被當日收盤跌破，無法用來判斷停損
-            past = df[df.index < pd.Timestamp(day)]
-            if len(past) >= 20:
-                tech["prev_support"] = float(past["Low"].iloc[-20:].min())
-        h = (holds or {}).get(sym)
-        holding = position_pnl(sym, h["shares"], h["cost"], price) if h and price else None
-        facts.append({
-            "symbol": sym, "name": (rt or {}).get("name") or code, "rt": rt, "tech": tech, "insti": insti,
-            "vol": vol, "material": material.get(code, []), "insider": insider.get(code, []), "holding": holding,
-            "margin": margin, "held": bool(h), "price": price, "pct": pct, "date": day,
-        })
+        try:
+            code = sym.split(".")[0]
+            rt = quotes.get(sym)
+            df, tech = indicators(sym)
+            if sym.endswith(".TWO"):
+                insti = fh.summarize_insti([(tpex_day.replace("-", ""), tpex)], code) if tpex_day else None
+            else:
+                insti = fh.summarize_insti([(t86_day, t86)], code) if t86_day else None
+            vol = fh.volume_signal(df, rt) if not df.empty else None
+            hist = [(d, t[code]) for d, t in margins[sym.endswith(".TWO")] if code in t]  # 非信用交易標的 → 空
+            margin = fh.margin_signal(hist, df) if hist else None
+            if not df.empty and df.index[-1].date().isoformat() == today:  # MIS 連不上時改用 Yahoo 判斷是否開盤
+                traded_today = True
+            # 日 K 抓不到而無法算量比時，仍用 MIS 報價算漲跌與持倉損益
+            rt_price, rt_prev = (rt or {}).get("price"), (rt or {}).get("prev")
+            price = vol["price"] if vol else rt_price
+            pct = vol["pct"] if vol else (rt_price / rt_prev - 1) * 100 if rt_price and rt_prev else None
+            day = (vol or rt or {}).get("date")
+            if tech and day:  # 不含當日的前 20 日低點：含當日的支撐永遠不會被當日收盤跌破，無法用來判斷停損
+                past = df[df.index < pd.Timestamp(day)]
+                if len(past) >= 20:
+                    tech["prev_support"] = float(past["Low"].iloc[-20:].min())
+            h = (holds or {}).get(sym)
+            holding = position_pnl(sym, h["shares"], h["cost"], price) if h and price else None
+            facts.append({
+                "symbol": sym, "name": (rt or {}).get("name") or code, "rt": rt, "tech": tech, "insti": insti,
+                "vol": vol, "material": material.get(code, []), "insider": insider.get(code, []), "holding": holding,
+                "margin": margin, "held": bool(h), "price": price, "pct": pct, "date": day,
+            })
+        except Exception as e:  # noqa: BLE001  單檔出錯不拖垮整封信：保留報價，其餘欄位留空
+            note_error("個股資料整理", e)
+            rt = quotes.get(sym) or {}
+            price, prev = rt.get("price"), rt.get("prev")
+            facts.append(blank_fact(sym, rt, price, (price / prev - 1) * 100 if price and prev else None))
     return facts, traded_today
 
 
@@ -671,6 +704,37 @@ def data_table(facts: list[dict]) -> str:
             + (f"<ul style='font-size:13px'>{''.join(details)}</ul>" if details else ""))
 
 
+def error_box() -> str:
+    """本次執行有步驟出錯時，在信件開頭列出錯誤摘要。"""
+    if not RUN_ERRORS:
+        return ""
+    items = "".join(f"<li>{html.escape(e)}</li>" for e in RUN_ERRORS[:12])
+    return ("<div style='border:1px solid #ef9a9a;background:#ffebee;padding:8px 12px;margin:8px 0;font-size:13px'>"
+            "<b>⚠️ 本次執行有部分步驟出錯，以下內容已盡量以取得的資料產生：</b>"
+            f"<ul style='margin:4px 0'>{items}</ul></div>")
+
+
+def safe_table(facts: list[dict]) -> str:
+    return guarded("數據總表", data_table, facts, default="<p>⚠️ 數據總表產生失敗。</p>")
+
+
+def fallback_email(facts: list[dict], date_text: str, status: str) -> str:
+    """完整戰報組不出來時的最小版信件：錯誤摘要 ＋ 已抓到的報價表。"""
+    rows = "".join(
+        f"<tr><td style='padding:4px 8px'>{html.escape(str(f.get('name') or f['symbol']))}</td>"
+        f"<td style='padding:4px 8px;text-align:right'>{f['price']:,.2f}</td>"
+        f"<td style='padding:4px 8px;text-align:right;color:{_color(f.get('pct') or 0)}'>"
+        f"{'' if f.get('pct') is None else f'{f['pct']:+.2f}%'}</td></tr>"
+        for f in facts if isinstance(f.get("price"), (int, float)))
+    quotes = (f"<h3>📋 已取得的報價</h3><table style='border-collapse:collapse;font-size:13px'>"
+              f"<tr><th style='padding:4px 8px'>股票</th><th style='padding:4px 8px'>收盤</th>"
+              f"<th style='padding:4px 8px'>漲跌</th></tr>{rows}</table>") if rows else "<p>⚠️ 本次未取得任何報價。</p>"
+    return (f"<div style=\"font-family:-apple-system,'Microsoft JhengHei',sans-serif;max-width:720px;margin:auto\">"
+            f"<h2>📊 台股盤後戰報（簡化版）</h2><p style='color:#757575'>{date_text}｜{html.escape(status)}</p>"
+            f"{error_box()}{quotes}"
+            f"<p style='color:#9e9e9e;font-size:12px'>完整戰報產生失敗，系統改寄簡化版，避免漏信。內容僅供研究參考，不構成任何投資建議。</p></div>")
+
+
 def build_email(facts: list[dict], report: str, date_text: str, source: str, status: str) -> str:
     held = [f["holding"] for f in facts if f.get("holding")]
     summary = ""
@@ -682,10 +746,11 @@ def build_email(facts: list[dict], report: str, date_text: str, source: str, sta
 <h2 style="margin-bottom:4px">📊 台股盤後重點與明日買賣點戰報</h2>
 <p style="font-size:12px;color:{'#2e7d32' if status.startswith('☁️') else '#c62828'};margin:0 0 4px">{html.escape(status)}</p>
 <p style="color:#757575;margin-top:0">{date_text}｜{source} {len(facts)} 檔｜三大法人單位：張（紅＝買超、綠＝賣超）</p>
+{error_box()}
 {summary}
 {report}
 <hr style="border:none;border-top:1px solid #e0e0e0;margin:20px 0">
-{data_table(facts)}
+{safe_table(facts)}
 <p style="color:#9e9e9e;font-size:12px">資料來源：證交所 MIS 即時報價、證交所 T86／櫃買三大法人、上市櫃當日重大訊息、證交所／櫃買融資融券餘額、內部人持股轉讓事前申報、Yahoo Finance 日 K。
 持倉損益以牌告手續費 0.1425%（整股低消 20 元）與證交稅預扣，未計退傭，可能與網站所選券商略有差異。
 本戰報由 GitHub Actions 自動產生，內容僅供研究參考，不構成任何投資建議。</p>
@@ -702,9 +767,19 @@ def send_mail(subject: str, html_body: str) -> None:
     msg["Subject"], msg["From"], msg["To"] = subject, user, to
     msg.attach(MIMEText(re.sub(r"<[^>]+>", "", html_body), "plain", "utf-8"))
     msg.attach(MIMEText(html_body, "html", "utf-8"))
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
-        smtp.login(user, password)
-        smtp.sendmail(user, [a.strip() for a in to.split(",")], msg.as_string())
+    for attempt in (1, 2, 3):  # SMTP 偶發斷線：重試，不讓整封信因一次連線失敗而漏寄
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
+                smtp.login(user, password)
+                smtp.sendmail(user, [a.strip() for a in to.split(",")], msg.as_string())
+            break
+        except smtplib.SMTPAuthenticationError:
+            raise  # 密碼錯誤重試也沒用
+        except Exception as e:  # noqa: BLE001
+            if attempt == 3:
+                raise
+            log(f"寄信失敗（第 {attempt} 次）：{type(e).__name__}，30 秒後重試")
+            time.sleep(30)
     log("✅ 戰報已寄出")
 
 
@@ -720,10 +795,11 @@ def preview(body: str) -> None:
 
 
 def main(dry_run: bool = False) -> None:
-    data, email, error = load_cloud_portfolio()
-    holds = cloud.holdings(data)
+    """每一步都有防護：任何單一步驟出錯都只記錄錯誤，最後仍寄出含錯誤摘要與已抓到報價的戰報。"""
+    data, email, error = guarded("讀取雲端持股", load_cloud_portfolio, default=(None, None, None))
+    holds = guarded("解析雲端持股", cloud.holdings, data, default={}) or {}
     # 雲端有資料：收藏的自選股 ＋ 持股（股數 > 0）合併去重，全部納入
-    symbols = list(dict.fromkeys([*holds, *cloud.watchlist(data)]))
+    symbols = list(dict.fromkeys([*holds, *(guarded("解析雲端自選股", cloud.watchlist, data, default=[]) or [])]))
     if symbols:
         source = "雲端收藏與持股"
         status = (f"☁️ 已從 Supabase 雲端同步帳號（{email}）的收藏與持股（共 {len(symbols)} 檔，"
@@ -735,14 +811,23 @@ def main(dry_run: bool = False) -> None:
         reason = error or (f"帳號（{email}）的雲端資料沒有任何自選股或持股" if data is not None else "找不到雲端資料")
         source, status = "自選股", f"⚠️ {reason}，暫以{fallback}發送（共 {len(symbols)} 檔）"
     log(status)
-    facts, traded_today = collect(symbols, holds)
+    collected = guarded("抓取行情與籌碼", collect, symbols, holds)
+    if collected is None:  # 整個資料蒐集失敗：無法判斷是否開盤，平日照樣寄出錯誤通知，絕不無聲失敗
+        facts, traded_today = [blank_fact(s) for s in symbols], pd.Timestamp.now(tz=TZ).weekday() < 5
+    else:
+        facts, traded_today = collected
     force = os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes")
     if not traded_today and not force and not dry_run:
         log("今天不是交易日（MIS 報價日期不是今天），略過寄信。手動測試請設定 FORCE_SEND=1。")
         return
     now = pd.Timestamp.now(tz=TZ)
     date_text = f"{now:%Y-%m-%d}（{'一二三四五六日'[now.weekday()]}）"
-    body = build_email(facts, build_report(facts, date_text), date_text, source, status)
+    report = guarded("產生戰報內容", build_report, facts, date_text)
+    if report is None:  # 連規則引擎都失敗：改用最精簡的警示段落
+        report = guarded("產生精簡警示", local_alert, facts, default="")
+    body = guarded("組合信件", build_email, facts, report, date_text, source, status)
+    if body is None:
+        body = fallback_email(facts, date_text, status)
     if dry_run:
         preview(body)
         return
@@ -759,6 +844,13 @@ if __name__ == "__main__":
         main(args.dry_run)
     except SystemExit:
         raise
-    except Exception as e:  # noqa: BLE001
-        log(f"❌ 執行失敗：{e}")
+    except Exception as e:  # noqa: BLE001  最後一道防線：仍試著寄出錯誤通知，不讓使用者整天收不到信
+        note_error("執行中斷", e)
+        if not args.dry_run:
+            try:
+                now = pd.Timestamp.now(tz=TZ)
+                send_mail(f"⚠️ 台股盤後戰報 {now:%Y-%m-%d}｜執行異常通知",
+                          fallback_email([], f"{now:%Y-%m-%d}", "戰報流程中斷，請到 GitHub Actions 查看紀錄"))
+            except BaseException as mail_err:  # noqa: BLE001
+                log(f"❌ 錯誤通知也寄送失敗：{type(mail_err).__name__}")
         sys.exit(1)
