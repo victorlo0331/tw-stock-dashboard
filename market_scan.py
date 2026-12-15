@@ -499,7 +499,112 @@ def technicals(hist: pd.DataFrame) -> dict | None:
     }
 
 
-def stage2_score(row: pd.Series, t: dict, strategy: str) -> int:
+# ---------------------------------------------------------------------
+# 🌐 全市場類股資金輪動（上市產業類股指數；歷史日可查）
+# ---------------------------------------------------------------------
+TWSE_BFIAMU = "https://www.twse.com.tw/rwd/zh/afterTrading/BFIAMU?date={day}&response=json"   # 各類指數日成交量值
+TWSE_MI_IND = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={day}&type=IND&response=json"  # 價格指數
+TWSE_FMTQIK = "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date={day}&response=json"   # 當月每日市場成交資訊
+SECTOR_PARENTS = ("電子", "化學生技醫療")  # 上層加總類別（包含子類股），不列入輪動避免重複計算
+SECTOR_DAYS = 20
+RS_HOT, SHARE_HOT, SECTOR_BONUS = 105.0, 1.5, 5
+
+
+def sector_key(name: str) -> str:
+    """類股指數名稱與公司產業別統一成同一個鍵：去掉「類指數」「工業」「業」等字尾（例：半導體類指數、半導體業 → 半導體）。"""
+    k = re.sub(r"\s", "", str(name or ""))
+    k = re.sub(r"(類報酬指數|類指數)$", "", k)
+    k = re.sub(r"(工業|業)$", "", k)
+    return k
+
+
+def fetch_sector_values(day: str) -> dict[str, float] | None:
+    """單日各產業類股成交金額（元），只留最底層類股；非交易日或尚未公布回傳 None；連線失敗拋錯。"""
+    data = _get_json(TWSE_BFIAMU.format(day=day))
+    if not isinstance(data, dict) or data.get("stat") != "OK" or not data.get("data"):
+        return None
+    out = {}
+    for r in data["data"]:
+        k = sector_key(r[0])
+        if k and k not in SECTOR_PARENTS and (v := to_float(r[2])) is not None:
+            out[k] = v
+    return out or None
+
+
+def fetch_sector_index(day: str) -> dict[str, float] | None:
+    """單日上市產業類股指數收盤（含「加權」＝發行量加權股價指數）；非交易日回傳 None；連線失敗拋錯。"""
+    data = _get_json(TWSE_MI_IND.format(day=day))
+    if not isinstance(data, dict) or data.get("stat") != "OK":
+        return None
+    out = {}
+    for t in data.get("tables") or []:
+        if "臺灣證券交易所" not in str(t.get("title")) or "價格指數" not in str(t.get("title")):
+            continue
+        for r in t.get("data") or []:
+            name = re.sub(r"\s", "", str(r[0]))
+            v = to_float(r[1])
+            if v is None:
+                continue
+            if name == "發行量加權股價指數":
+                out["加權"] = v
+            elif name.endswith("類指數"):
+                out[sector_key(name)] = v
+    return out or None
+
+
+def fetch_market_month(day: str) -> list[tuple[str, float]]:
+    """day 所在月份每個交易日的全市場成交金額（元）：[(YYYYMMDD, 金額)]，由舊到新；連線失敗拋錯。"""
+    data = _get_json(TWSE_FMTQIK.format(day=day))
+    out = []
+    if isinstance(data, dict) and data.get("stat") == "OK":
+        for r in data.get("data") or []:
+            d = roc_to_date(str(r[0]).replace("/", ""))  # 115/12/01 → 1151201
+            if d and (v := to_float(r[2])) is not None:
+                out.append((d.strftime("%Y%m%d"), v))
+    return out
+
+
+def sector_rotation(values: list[tuple[str, dict]], totals: dict[str, float],
+                    idx_now: dict[str, float], idx_then: dict[str, float]) -> pd.DataFrame:
+    """values：由新到舊 [(YYYYMMDD, {類股: 成交金額})]（最多 20 日）；totals：{日: 全市場成交金額}；idx_now／idx_then：今日與 20 日前指數。
+    - 20 日漲跌幅（%）＝ 今日指數 ÷ 20 個交易日前指數 − 1
+    - 相對強度 RS ＝（1 ＋ 類股 20 日漲跌幅）÷（1 ＋ 加權指數 20 日漲跌幅）× 100（100＝與大盤同步；資料缺漏時預設 100）
+    - 資金占有率（%）＝ 類股當日成交金額 ÷ 全市場當日成交金額 × 100；與近 20 日平均占有率比較
+    - 🔥 吸金主流：RS > 105 且今日占有率 > 近 20 日平均 × 1.5"""
+    if not values:
+        return pd.DataFrame()
+    day0, today = values[0]
+    def ret(k):
+        a, b = idx_now.get(k), idx_then.get(k)
+        return (a / b - 1) if a and b else None
+    mkt = ret("加權")
+    rows = []
+    for k, v in today.items():
+        tot0 = totals.get(day0)
+        share = v / tot0 * 100 if tot0 else None
+        hist = [d[k] / totals[dd] * 100 for dd, d in values if k in d and totals.get(dd)]
+        avg = sum(hist) / len(hist) if hist else None
+        r = ret(k)
+        rs = (1 + r) / (1 + mkt) * 100 if r is not None and mkt is not None and (1 + mkt) > 0 else 100.0
+        rows.append({"sector": k, "value": v, "share": share, "share_avg": avg, "ret20": r * 100 if r is not None else None,
+                     "rs": rs, "days": len(hist),
+                     "hot": bool(rs > RS_HOT and share is not None and avg and share > avg * SHARE_HOT),
+                     "expand": bool(share is not None and avg and share > avg)})
+    df = pd.DataFrame(rows).sort_values("rs", ascending=False).reset_index(drop=True)
+    df.attrs.update(date=day0, mkt_ret=mkt * 100 if mkt is not None else None)
+    return df
+
+
+def sector_bonus(sector: dict | None) -> int:
+    """海選第二階段加分：所屬類股 RS > 105 且資金占有率高於近 20 日平均 → +5；沒有類股資料一律 0 分。"""
+    if not sector:
+        return 0
+    rs, expand = sector.get("rs"), sector.get("expand")
+    return SECTOR_BONUS if isinstance(rs, (int, float)) and rs > RS_HOT and expand else 0
+
+
+def stage2_score(row: pd.Series, t: dict, strategy: str, sector: dict | None = None) -> int:
+    """均線 50＋RSI 20＋量能 15＋策略 15（滿分 100），另加類股資金輪動加分 0／5（sector_bonus）。"""
     close = row["close"]
     s = 0
     s += 10 if close > t["ma5"] else 0
@@ -519,6 +624,10 @@ def stage2_score(row: pd.Series, t: dict, strategy: str) -> int:
     else:
         pe = row["pe"]
         s += 0 if not pe or pe <= 0 else 15 if pe <= 15 else 10 if pe <= 25 else 5 if pe <= 40 else 0
+    try:
+        s += sector_bonus(sector)
+    except Exception:  # noqa: BLE001  類股資料異常一律不加分，不中斷海選
+        pass
     return int(s)
 
 
@@ -530,7 +639,7 @@ def ma_tags(close: float, t: dict) -> list[str]:
 
 
 def stage2(cands: pd.DataFrame, histories: dict[str, pd.DataFrame], strategy: str,
-           n_primary: int = STAGE1_SIZE, top_n: int = TOP_N) -> pd.DataFrame:
+           n_primary: int = STAGE1_SIZE, top_n: int = TOP_N, sectors: dict[str, dict] | None = None) -> pd.DataFrame:
     """先精算前 n_primary 檔；有效不足 top_n 時依第一階段順位往下遞補，確保剛好 top_n 檔。"""
     rows = []
     for i, (_, r) in enumerate(cands.iterrows()):
@@ -540,8 +649,9 @@ def stage2(cands: pd.DataFrame, histories: dict[str, pd.DataFrame], strategy: st
         t = technicals(histories.get(r["symbol"], pd.DataFrame()))
         if t is None:
             continue
-        s2 = stage2_score(r, t, strategy)
-        rows.append({**r.to_dict(), **t, "s2": s2, "score": round(0.3 * r["s1"] + 0.7 * s2, 1),
+        sec = (sectors or {}).get(r["code"])
+        s2 = stage2_score(r, t, strategy, sec)
+        rows.append({**r.to_dict(), **t, "s2": s2, "sector_bonus": sector_bonus(sec), "score": round(0.3 * r["s1"] + 0.7 * s2, 1),
                      "tags": ma_tags(r["close"], t), "primary": i < n_primary})
     out = pd.DataFrame(rows)
     if out.empty:

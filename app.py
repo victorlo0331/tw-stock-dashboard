@@ -2824,10 +2824,15 @@ def run_market_screen(strategy: str, api_key: str) -> dict:
     status.write(f"③ 第一階段前 {ms.STAGE1_SIZE} 檔抓取近 60 日 K 線，計算均線與 RSI…")
     primary = tuple(cands["symbol"].head(ms.STAGE1_SIZE))
     hist = load_histories(primary)
-    top = ms.stage2(cands, hist, strategy)
+    status.write("③-2 讀取類股資金輪動（所屬類股 RS > 105 且資金占有率放大者加 5 分；讀不到則不加分）…")
+    try:
+        sectors = sector_map(fetch_sector_rotation())
+    except Exception:  # noqa: BLE001
+        sectors = {}
+    top = ms.stage2(cands, hist, strategy, sectors=sectors)
     if len(top) < ms.TOP_N:  # K 線不足時依序遞補
         hist = {**hist, **load_histories(tuple(cands["symbol"].iloc[ms.STAGE1_SIZE:]))}
-        top = ms.stage2(cands, hist, strategy)
+        top = ms.stage2(cands, hist, strategy, sectors=sectors)
 
     status.write("④ 為 Top 10 蒐集近 7 天新聞與產業背景（官方產業別＋主要經營業務優先，Yahoo 板塊與簡介備援），建立事實包…")
     try:
@@ -3226,6 +3231,17 @@ USER_MANUAL: list[tuple[str, str]] = [
     沒有金鑰或 AI 失敗時，改由**本地規則**產生同樣四段：重訊／內部人標題含利多關鍵字（營收創新高、庫藏股、法說會等）
     或利空關鍵字（處分、減資、注意股、處置、申報轉讓等），再對照三大法人近期合計買賣超——利多但法人賣超＝疑似誘餌、
     利空但法人買超＝疑似洗盤假利空、同向偏多＝順風車、利空且法人賣超＝真警訊。修改問題文字後，舊回答會自動隱藏。
+- 🌐 **全市場類股資金輪動熱力圖**（AI 戰情諮詢下方的折疊區；🔍 全市場潛力股雷達頁頂部也有同一個區塊，兩處共用快取與開關）：
+  按 **📥 載入類股資金輪動** 才讀取（首次約 15～30 秒；過去日期快取 7 天、彙整結果 30 分鐘）。
+  資料來源為證交所 `BFIAMU`（各類指數日成交金額）、`MI_INDEX`（類股指數收盤）與 `FMTQIK`（全市場每日成交金額），只含**上市產業類股**，
+  「電子」「化學生技醫療」等上層加總類別不重複列出；當日盤後尚未產出（假日或收盤後資料未公布）時自動以前一個交易日為準。
+  - **20 日漲跌幅＝今日類股指數 ÷ 20 個交易日前指數 − 1**
+  - **相對強度 RS＝（1＋類股 20 日漲跌幅）÷（1＋加權指數 20 日漲跌幅）× 100**：100＝與大盤同步、> 100 強於大盤；
+    大盤下跌時抗跌的類股也會 > 100（不用「類股漲跌幅 ÷ 大盤漲跌幅」，因為大盤跌或接近 0 時會正負顛倒或爆量放大）。資料缺漏時 RS 預設 100。
+  - **資金占有率＝類股當日成交金額 ÷ 全市場當日成交金額 × 100**，並與近 20 日平均占有率比較。
+  - 🔥 **吸金主流**：RS > 105 且今日占有率 > 近 20 日平均 × 1.5；「資金放大」＝今日占有率高於 20 日平均。
+  - 熱力圖方塊大小＝成交金額、顏色紅＝強於大盤／綠＝弱於大盤；下方表格可用分段按鈕切換
+    **🏆 依相對強度排序｜🔥 依成交比重排序｜📈 依 20 日漲跌幅排序**（只在記憶體重新排序，不重新抓資料）。
 - ⚡ **即時報價一覽**（AI 戰情諮詢下方，秒開）：持股（沒有持股時改看自選股）的即時價、漲跌%、今日張數與報價來源，
   以及持股與自選股的內部人申報賣股預警。即時價優先用證交所 MIS（1 次請求取回全部股票），查無時用 Yahoo **單次批次**下載近 5 日行情
   （最新交易日以官方盤後為準），不會一檔一檔請求。
@@ -3355,6 +3371,9 @@ USER_MANUAL: list[tuple[str, str]] = [
 
 1. **找標的**：左側「🧭 功能導航選單」選 **🔍 全市場潛力股雷達**（全市場海選技術面最強的 10 檔），
    或在「💵 可用資金預算」輸入金額後按 **🚀 幫我規劃這筆資金怎麼買**，進入 **💰 預算智慧選股配置**，取得 3 套 AI 購買組合。
+   - 潛力股雷達第二階段計分：均線位置 50 分＋RSI 20 分＋量能 15 分＋策略專屬 15 分，另加**類股輪動加分 5 分**
+     （股票的官方產業別對應到的上市類股 **RS > 105 且今日資金占有率高於近 20 日平均**；讀不到類股資料或對不到類股時一律 0 分，不影響海選）；
+     綜合分數＝初篩 30%＋技術 70%。上櫃股以同名產業的上市類股判斷；預算智慧選股配置不套用這項加分。
 2. **加入自選**：看中的股票按「⭐ 加入自選股」，或在「⭐ 自選股管理」直接輸入代號（例：`2330`、`2603.TW`，上櫃股用 `.TWO`）。
 3. **深度分析**：在自選股清單按「分析」或看板上的「🔎 深入分析此股」，進入 **📈 個股深度分析工作區**。
 4. **看五個分頁**：
@@ -5648,6 +5667,7 @@ def page_home() -> None:
     positions = {s: p for s, p in st.session_state.positions.items() if p.get("shares", 0) > 0}
     watch = st.session_state.watchlist
     render_consult([*positions, *watch])  # 🤖 AI 戰情諮詢（首頁最上方唯一對話框；按下才分析）
+    render_sector_rotation("home")  # 🌐 類股資金輪動（折疊區，按下才載入）
     live = live_toggle("live_home")
     run_live(home_live_block, live, positions, list(watch))
     if not positions:  # 沒有持股：情報總結改看自選股，按下才載入（維持首頁秒開）
@@ -6086,12 +6106,130 @@ def md_escape_keep(text: str) -> str:
 # =====================================================================
 # 頁面：🔍 全市場 Top 10 潛力股雷達
 # =====================================================================
+# =====================================================================
+# 🌐 全市場類股資金輪動熱力圖（上市產業類股；首頁與潛力股雷達頂部折疊區，按鈕載入）
+# =====================================================================
+SECTOR_SORTS = {"🏆 依相對強度排序": "rs", "🔥 依成交比重排序": "share", "📈 依 20 日漲跌幅排序": "ret20"}
+
+
+@st.cache_data(ttl=7 * 86400, max_entries=40, show_spinner=False)
+def _load_sector_values(day: str) -> dict | None:
+    time.sleep(0.3)  # 只在快取未命中時執行：放慢連續請求，避免觸發證交所頻率限制
+    return ms.fetch_sector_values(day)
+
+
+@st.cache_data(ttl=7 * 86400, max_entries=10, show_spinner=False)
+def _load_sector_index(day: str) -> dict | None:
+    return ms.fetch_sector_index(day)
+
+
+@st.cache_data(ttl=1800, max_entries=6, show_spinner=False)
+def _load_market_month(day: str) -> list:
+    return ms.fetch_market_month(day)
+
+
+@st.cache_data(ttl=1800, max_entries=5, show_spinner=False)
+def fetch_sector_rotation() -> pd.DataFrame:
+    """近 20 個交易日類股資金輪動表（當日盤後尚未產出時自動以前一交易日為準）。全部失敗時拋錯、不快取。"""
+    now = pd.Timestamp.now(tz=TZ)
+    days: list[tuple[str, float]] = []
+    month = now.replace(day=1)
+    for _ in range(3):  # 本月起往前最多 3 個月，湊滿 21 個交易日
+        days += _load_market_month(month.strftime("%Y%m%d"))[::-1]
+        if len(days) > ms.SECTOR_DAYS:
+            break
+        month = (month - pd.Timedelta(days=1)).replace(day=1)
+    days.sort(reverse=True)
+    totals = dict(days)
+    values = []
+    for d, _ in days[:ms.SECTOR_DAYS + 3]:
+        try:
+            v = _load_sector_values(d)
+        except Exception:  # noqa: BLE001
+            continue
+        if v:
+            values.append((d, v))
+        if len(values) >= ms.SECTOR_DAYS:
+            break
+    if not values:
+        raise RuntimeError("類股成交資料讀取失敗")
+    order = [d for d, _ in days]
+    i0 = order.index(values[0][0]) if values[0][0] in order else 0
+    then_day = order[i0 + ms.SECTOR_DAYS] if i0 + ms.SECTOR_DAYS < len(order) else order[-1]
+    idx_now, idx_then = (_load_sector_index(values[0][0]) or {}), (_load_sector_index(then_day) or {})
+    df = ms.sector_rotation(values, totals, idx_now, idx_then)
+    df.attrs["then"] = then_day
+    return df
+
+
+def sector_map(df: pd.DataFrame) -> dict[str, dict]:
+    """股票代號 → 所屬類股的輪動資料（依官方產業別對應；對不到類股的股票不加分）。"""
+    if df is None or df.empty:
+        return {}
+    try:
+        profiles = load_company_profiles()
+    except Exception:  # noqa: BLE001
+        return {}
+    by = {r["sector"]: r for r in df.to_dict("records")}
+    return {code: by[k] for code, p in profiles.items() if (k := ms.sector_key(p.get("產業別"))) in by}
+
+
+def render_sector_rotation(prefix: str) -> None:
+    """🌐 頂部折疊區：按下才載入；首頁與潛力股雷達共用同一份快取與開關。"""
+    on = st.session_state.get("sector_on", False)
+    with st.expander("🌐 全市場類股資金輪動熱力圖", expanded=on):
+        if not on:
+            st.caption("讀取證交所近 20 個交易日各類股成交金額與指數（首次約 15～30 秒，之後快取）。")
+            if not st.button("📥 載入類股資金輪動", key=f"{prefix}_sector_load", width="stretch"):
+                return
+            st.session_state["sector_on"] = True
+        try:
+            with st.spinner("讀取類股成交值與指數…"):
+                df = fetch_sector_rotation()
+        except Exception:  # noqa: BLE001
+            st.info("🌐 類股資料暫缺（證交所暫時無法連線），請稍後再試。")
+            return
+        if df.empty:
+            st.info("🌐 類股資料暫缺。")
+            return
+        sort = st.segmented_control("排序方式", list(SECTOR_SORTS), default=list(SECTOR_SORTS)[0],
+                                    key=f"{prefix}_sector_sort", label_visibility="collapsed") or list(SECTOR_SORTS)[0]
+        view = df.sort_values(SECTOR_SORTS[sort], ascending=False, na_position="last")  # 純記憶體排序，不重抓資料
+        fig = go.Figure(go.Treemap(
+            labels=list(view["sector"]), parents=[""] * len(view), values=list(view["value"]),
+            marker=dict(colors=list(view["rs"]), colorscale=[[0, "#16A34A"], [0.5, "#64748B"], [1, "#DC2626"]],
+                        cmid=100, colorbar=dict(title="RS")),
+            customdata=view[["rs", "share", "ret20"]].fillna(0).values,
+            texttemplate="%{label}<br>RS %{customdata[0]:.0f}",
+            hovertemplate="%{label}<br>RS %{customdata[0]:.1f}<br>占有率 %{customdata[1]:.2f}%<br>20 日 %{customdata[2]:+.2f}%<extra></extra>",
+        ))
+        fig.update_layout(height=380, margin=dict(l=4, r=4, t=4, b=4))
+        show_chart(fig, width="stretch")
+        rows = [{t_label("類股", "類股"): r["sector"],
+                 t_label("比大盤強多少（RS）", "相對強度 RS"): num_cell(r["rs"], "{:.1f}"),
+                 "20 日漲跌": num_cell(r["ret20"], "{:+.2f}%", signed=True),
+                 t_label("今天資金占比", "資金占有率"): num_cell(r["share"], "{:.2f}%"),
+                 "20 日平均占比": num_cell(r["share_avg"], "{:.2f}%"),
+                 "訊號": "🔥 吸金主流" if r["hot"] else ("資金放大" if r["expand"] else "—")}
+                for r in view.to_dict("records")]
+        st.markdown(dict_table(rows, right=tuple(k for k in rows[0] if k not in ("類股", "訊號")), max_h=420),
+                    unsafe_allow_html=True)
+        mret = df.attrs.get("mkt_ret")
+        st.caption(f"資料日 {esc(df.attrs.get('date', ''))}（基期 {esc(df.attrs.get('then', ''))}）｜加權指數 20 日 "
+                   + (f"{mret:+.2f}%" if mret is not None else "—")
+                   + "。RS＝（1＋類股 20 日漲跌幅）÷（1＋加權指數 20 日漲跌幅）× 100，100＝與大盤同步；"
+                   f"🔥 吸金主流＝RS > {ms.RS_HOT:g} 且今日資金占有率 > 近 20 日平均 × {ms.SHARE_HOT:g}。"
+                   "只含上市產業類股（電子、化學生技醫療等上層加總類別不重複列出）；顏色紅＝強於大盤、綠＝弱於大盤，方塊大小＝成交金額。")
+
+
 def page_scan() -> None:
     st.title("🔍 全市場 Top 10 潛力股雷達")
     st.caption("資料來源：證交所 OpenAPI（STOCK_DAY_ALL、BWIBBU_ALL）＋櫃買中心 OpenAPI 每日盤後總表，"
                f"只保留純 4 碼普通股、日成交量 ≥ {ms.MIN_LOTS:,} 張；AI 說明受防幻覺規則約束並經程式二次查核。")
+    render_sector_rotation("scan")
     strategy = st.radio("選股策略", list(ms.STRATEGIES), horizontal=True, key="screen_strategy")
-    st.caption(f"📐 {ms.STRATEGIES[strategy]}　第二階段：均線位置 50 分＋RSI 20 分＋量能 15 分＋策略專屬 15 分；"
+    st.caption(f"📐 {ms.STRATEGIES[strategy]}　第二階段：均線位置 50 分＋RSI 20 分＋量能 15 分＋策略專屬 15 分"
+               f"＋類股輪動加分 {ms.SECTOR_BONUS} 分（所屬類股 RS > {ms.RS_HOT:g} 且資金占有率高於 20 日平均）；"
                "綜合分數 = 初篩 30% ＋ 技術 70%。")
 
     if st.button("🔍 開始全市場海選", type="primary"):
